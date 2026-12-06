@@ -1,11 +1,52 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+    BadRequestException,
+    Injectable,
+    Logger,
+    ServiceUnavailableException,
+    UnauthorizedException,
+} from '@nestjs/common';
+import { SOURCE_NETWORKS } from '@vodis/cs-assets/one-click';
+import { isUUID } from 'class-validator';
+import { createHmac } from 'node:crypto';
 import { Op } from 'sequelize';
 import { ProductEvent } from '../../database/models/product-event.model';
-import { PRODUCT_EVENTS_BATCH_LIMIT, RecordProductEventDto } from './dto/record-product-event.dto';
+import { PRODUCT_EVENTS_BATCH_LIMIT, RecordBatchProductEventDto } from './dto/record-product-event.dto';
 
-export type ProductEventInput = Omit<RecordProductEventDto, 'occurredAt'> & {
+export type ProductEventInput = Omit<RecordBatchProductEventDto, 'occurredAt'> & {
     occurredAt?: Date | string;
 };
+
+const CLIENT_EVENT_NAMES = new Set([
+    'page.view',
+    'wallet.connect',
+    'auth.login',
+    'account.login.passkey',
+    'account.passkey.link',
+    'swap.quote',
+    'deposit.started',
+    'withdrawal.started',
+]);
+const SIGN_IN_EVENTS = new Set(['auth.login', 'account.login.passkey']);
+const CLIENT_NETWORKS = new Set<string>(Object.values(SOURCE_NETWORKS));
+const CLIENT_EVENT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const CLIENT_EVENT_MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+const HOST_ROUTE_SEGMENTS = new Set([
+    'en',
+    'ua',
+    'pt',
+    'farm',
+    'generate-wallet',
+    'history',
+    'home',
+    'login',
+    'portfolio',
+    'profile',
+    'proposals',
+    'register',
+    'swap',
+    'terms',
+    'transactions',
+]);
 
 export type MetricRatio = {
     numerator: number;
@@ -48,10 +89,34 @@ export class ProductEventsService {
                 `Product event batches may include at most ${PRODUCT_EVENTS_BATCH_LIMIT} events`,
             );
         }
-        const modelInputs = inputs.map((input) => this.toModelInput(input));
-        await ProductEvent.bulkCreate(modelInputs);
-        modelInputs.forEach((input) => this.logOperationalAuthSignal(input));
+        const modelInputs = inputs.map((input) => {
+            if (!input.eventId) return this.toModelInput(input);
+            if (input.status === 'succeeded' && SIGN_IN_EVENTS.has(input.eventName)) {
+                throw new UnauthorizedException('Client sign-in events require the authenticated intake');
+            }
+            return this.toClientModelInput(input);
+        });
+        await this.writeBatch(modelInputs);
         return inputs.length;
+    }
+
+    async recordSignIn(inputs: ProductEventInput[], userId: string): Promise<number> {
+        const [input] = inputs;
+        if (
+            inputs.length !== 1 ||
+            !input.eventId ||
+            input.status !== 'succeeded' ||
+            !SIGN_IN_EVENTS.has(input.eventName)
+        ) {
+            throw new BadRequestException('Expected one successful client sign-in event with an event ID');
+        }
+        const secret = process.env.ANALYTICS_ACCOUNT_KEY_SECRET?.trim();
+        if (!secret || Buffer.byteLength(secret, 'utf8') < 32) {
+            throw new ServiceUnavailableException('Authenticated telemetry is unavailable');
+        }
+        const accountKey = createHmac('sha256', secret).update(userId).digest('hex').slice(0, 32);
+        await this.writeBatch([this.toClientModelInput(input, accountKey)]);
+        return 1;
     }
 
     async recordBestEffort(input: ProductEventInput): Promise<void> {
@@ -165,8 +230,88 @@ export class ProductEventsService {
         return reasonCode ? `${eventName}:${source}:${status}:${reasonCode}` : `${eventName}:${source}:${status}`;
     }
 
-    private toModelInput(input: ProductEventInput) {
+    private async writeBatch(inputs: ReturnType<ProductEventsService['toModelInput']>[]): Promise<void> {
+        if (!inputs.some((input) => input.eventId)) {
+            await ProductEvent.bulkCreate(inputs);
+            inputs.forEach((input) => this.logOperationalAuthSignal(input));
+            return;
+        }
+        const insertedIds = await this.insertIdempotentBatch(inputs);
+        for (const input of inputs) {
+            if (!input.eventId || insertedIds.delete(input.eventId)) this.logOperationalAuthSignal(input);
+        }
+    }
+
+    private async insertIdempotentBatch(
+        inputs: ReturnType<ProductEventsService['toModelInput']>[],
+    ): Promise<Set<string>> {
+        const sequelize = ProductEvent.sequelize;
+        if (!sequelize) throw new Error('Product events database is unavailable');
+        const rows = inputs.map((input) => ({
+            event_id: input.eventId,
+            account_key: input.accountKey,
+            event_name: input.eventName,
+            source: input.source,
+            status: input.status,
+            user_id: input.userId,
+            anonymous_id: input.anonymousId,
+            session_id: input.sessionId,
+            request_id: input.requestId,
+            reason_code: input.reasonCode,
+            metadata: input.metadata,
+            created_at: input.createdAt,
+        }));
+        // Model.bulkCreate returns attempted instances, including rows skipped by PostgreSQL.
+        const options = { ignoreDuplicates: true, returning: ['event_id'], raw: true };
+        const query = sequelize.getQueryInterface();
+        const result = await query.bulkInsert(ProductEvent.getTableName(), rows, options, {
+            metadata: ProductEvent.getAttributes().metadata,
+        });
+        const eventIds = new Set<string>();
+        if (!Array.isArray(result)) throw new Error('Product event insert did not return rows');
+        const inserted: unknown[] = result;
+        for (const row of inserted) {
+            if (row && typeof row === 'object' && 'event_id' in row && typeof row.event_id === 'string') {
+                eventIds.add(row.event_id);
+            }
+        }
+        return eventIds;
+    }
+
+    private toClientModelInput(input: ProductEventInput, accountKey: string | null = null) {
+        if (
+            input.source !== 'app-client' ||
+            !CLIENT_EVENT_NAMES.has(input.eventName) ||
+            typeof input.anonymousId !== 'string' ||
+            !isUUID(input.anonymousId, '4')
+        ) {
+            throw new BadRequestException('Invalid client product event');
+        }
+        const { eventId, eventName, source, status, anonymousId, occurredAt } = input;
+        const receivedAt = Date.now();
+        const eventTime = occurredAt ? new Date(occurredAt).getTime() : receivedAt;
+        const boundedTime = Math.min(
+            receivedAt + CLIENT_EVENT_MAX_CLOCK_SKEW_MS,
+            Math.max(receivedAt - CLIENT_EVENT_MAX_AGE_MS, Number.isFinite(eventTime) ? eventTime : receivedAt),
+        );
+        return this.toModelInput(
+            {
+                eventId,
+                eventName,
+                source,
+                status,
+                anonymousId: anonymousId.toLowerCase(),
+                occurredAt: new Date(boundedTime),
+                metadata: accountKey ? {} : sanitizeClientMetadata(eventName, input.metadata ?? {}),
+            },
+            accountKey,
+        );
+    }
+
+    private toModelInput(input: ProductEventInput, accountKey: string | null = null) {
         return {
+            eventId: input.eventId?.toLowerCase() ?? null,
+            accountKey,
             eventName: input.eventName,
             source: input.source,
             status: input.status,
@@ -223,4 +368,27 @@ function sanitizeMetadata(metadata: Record<string, unknown>): Record<string, unk
             .filter(([key]) => !denied.some((item) => key.toLowerCase().includes(item.toLowerCase())))
             .slice(0, 40),
     );
+}
+
+function sanitizeClientMetadata(eventName: string, metadata: Record<string, unknown>): Record<string, string> {
+    const out: Record<string, string> = {};
+    const { route, network, wallet_type: walletType, error_category: errorCategory } = metadata;
+    if (eventName === 'page.view' && typeof route === 'string' && route.length <= 40 && route.startsWith('/')) {
+        const path = route.split(/[?#]/, 1)[0];
+        const segments = path.split('/').filter(Boolean);
+        out.route = '/' + segments.map((segment) => (HOST_ROUTE_SEGMENTS.has(segment) ? segment : '[id]')).join('/');
+    }
+    if (typeof network === 'string' && CLIENT_NETWORKS.has(network)) {
+        out.network = network;
+    }
+    if (walletType === 'embedded' || walletType === 'external') out.wallet_type = walletType;
+    if (
+        errorCategory === 'cancelled' ||
+        errorCategory === 'network' ||
+        errorCategory === 'unavailable' ||
+        errorCategory === 'unknown'
+    ) {
+        out.error_category = errorCategory;
+    }
+    return out;
 }

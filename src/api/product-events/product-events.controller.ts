@@ -1,4 +1,7 @@
 import { Body, Controller, Get, HttpCode, Post, UseGuards } from '@nestjs/common';
+import { CurrentUser } from '../auth/current-user.decorator';
+import { PrivyAuthGuard, RequirePrivyBearer } from '../auth/privy-auth.guard';
+import type { AuthenticatedUser } from '../auth/types';
 import { ProductMetricsKeyGuard } from './product-metrics-key.guard';
 import { RecordProductEventDto, RecordProductEventsDto } from './dto/record-product-event.dto';
 import { ProductEventsService } from './product-events.service';
@@ -18,6 +21,18 @@ export class ProductEventsController {
     @HttpCode(202)
     async recordBatch(@Body() body: RecordProductEventsDto): Promise<{ accepted: true; count: number }> {
         const count = await this.productEvents.recordMany(body.events);
+        return { accepted: true, count };
+    }
+
+    @Post('batch/sign-in')
+    @HttpCode(202)
+    @UseGuards(PrivyAuthGuard)
+    @RequirePrivyBearer()
+    async recordSignIn(
+        @Body() body: RecordProductEventsDto,
+        @CurrentUser() user: AuthenticatedUser,
+    ): Promise<{ accepted: true; count: number }> {
+        const count = await this.productEvents.recordSignIn(body.events, user.id);
         return { accepted: true, count };
     }
 

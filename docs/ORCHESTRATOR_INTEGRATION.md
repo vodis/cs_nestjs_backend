@@ -111,6 +111,17 @@ authoritative Privy user record before persistence.
 
 Provider/config vars are documented in [.env.example](../.env.example). `API_SIGNING_KEY` is reserved in the environment contract but is not consumed by repository-visible code yet.
 
+For first-party browser telemetry, deploy the additive
+`20261206000100-add-client-telemetry-identity.js` migration before enabling the
+client flag. Provision a separate high-entropy `ANALYTICS_ACCOUNT_KEY_SECRET`
+of at least 32 bytes through each backend environment's S3 secret contract.
+Rotating this key breaks continuity with previously stored account keys.
+`POST /api/v1/product-events/batch/sign-in` requires the Privy bearer token and
+stores a key derived from the authenticated account. Both browser batch
+endpoints deduplicate by `eventId`. Keep the added columns during an application
+rollback. Rolling back the migration removes the account keys and event IDs
+written since it ran.
+
 ### Balance RPC contract
 
 `CHAIN_RPC_ENDPOINTS_JSON` is a backend-only, orchestrator-managed secret. It is

@@ -9,6 +9,12 @@ export class ProductEvent extends Model<ProductEvent> {
     })
     declare id: string;
 
+    @Column({ type: DataType.UUID, allowNull: true })
+    declare eventId?: string | null;
+
+    @Column({ type: DataType.STRING(32), allowNull: true })
+    declare accountKey?: string | null;
+
     @Column({ type: DataType.STRING, allowNull: false })
     declare eventName: string;
 

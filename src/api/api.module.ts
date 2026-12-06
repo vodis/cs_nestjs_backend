@@ -9,6 +9,8 @@ import { BalancesModule } from './balances/balances.module';
 import { PortfolioModule } from '../modules/portfolio';
 import { AgentAccessModule } from '../modules/agent-access';
 import { DepositsModule } from '../modules/deposits/deposits.module';
+import { ProductEventsController } from './product-events/product-events.controller';
+import { ProductEventsModule } from './product-events/product-events.module';
 
 @Module({
     imports: [
@@ -22,6 +24,8 @@ import { DepositsModule } from '../modules/deposits/deposits.module';
         PortfolioModule,
         AgentAccessModule,
         DepositsModule,
+        ProductEventsModule,
     ],
+    controllers: [ProductEventsController],
 })
 export class ApiModule {}

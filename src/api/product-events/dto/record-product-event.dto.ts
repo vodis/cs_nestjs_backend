@@ -60,10 +60,16 @@ export class RecordProductEventDto {
     occurredAt?: string;
 }
 
+export class RecordBatchProductEventDto extends RecordProductEventDto {
+    @IsOptional()
+    @IsUUID('4')
+    eventId?: string;
+}
+
 export class RecordProductEventsDto {
     @IsArray()
     @ArrayMaxSize(PRODUCT_EVENTS_BATCH_LIMIT)
     @ValidateNested({ each: true })
-    @Type(() => RecordProductEventDto)
-    events: RecordProductEventDto[];
+    @Type(() => RecordBatchProductEventDto)
+    events: RecordBatchProductEventDto[];
 }

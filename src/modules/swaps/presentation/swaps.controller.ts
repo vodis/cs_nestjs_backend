@@ -8,6 +8,7 @@ import {
     Body,
     Controller,
     Get,
+    Header,
     Headers,
     Param,
     ParseUUIDPipe,
@@ -22,6 +23,7 @@ import { ExecuteSwapUseCase } from '../application/use-cases/execute-swap.use-ca
 import { PrepareSwapUseCase } from '../application/use-cases/prepare-swap.use-case';
 import { GetSwapStatusUseCase } from '../application/use-cases/get-swap-status.use-case';
 import { SwapValidationError } from '../domain/errors/swap-validation.error';
+import { INTENTS_FUNDING_VERSION } from '../domain/models/swap-quote-request';
 import { ExecuteSwapRequestDto } from './dto/execute-swap-request.dto';
 import { ExecuteSwapResponseDto } from './dto/execute-swap-response.dto';
 import { PrepareSwapRequestDto } from './dto/prepare-swap-request.dto';
@@ -80,8 +82,14 @@ export class SwapsController {
     }
 
     @Get('policy')
+    @Header('Cache-Control', 'no-store')
     getPolicy() {
-        return { data: { maxSlippageBps: this.prepareSwapUseCase.getMaxSlippageBps() } };
+        return {
+            data: {
+                maxSlippageBps: this.prepareSwapUseCase.getMaxSlippageBps(),
+                intentsFundingVersion: INTENTS_FUNDING_VERSION,
+            },
+        };
     }
 
     @Get('history')

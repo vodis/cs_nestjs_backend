@@ -77,6 +77,7 @@ describe('OneClickQuoteProvider', () => {
                         },
                         correlationId: 'intent-correlation-1',
                         depositAddress: 'one-click-deposit.near',
+                        recipient: command.recipient,
                     },
                 },
                 providerMeta: expect.objectContaining({
@@ -189,26 +190,40 @@ describe('OneClickQuoteProvider', () => {
         );
     });
 
-    it('keeps a foreign destination recipient separate from the signer refund address', async () => {
+    it('preserves the tagged destination of a NEAR-origin intent and the signer refund address', async () => {
+        const recipient = 'rDsbeomae4FXwgQTJp9Rs64Qg9vDiTCdBv';
+        const destinationMemo = '12345';
         const client = {
-            createQuote: jest.fn().mockResolvedValue({ amountIn: '1000000', amountOut: '900000' }),
+            createQuote: jest.fn().mockResolvedValue({
+                amountIn: '1000000',
+                amountOut: '900000',
+                depositAddress: 'one-click-deposit.near',
+            }),
+            generateIntent: jest.fn().mockResolvedValue({ intent: {}, correlationId: 'intent-correlation' }),
         } as unknown as OneClickApiHttpClient;
         const provider = new OneClickQuoteProvider(client);
 
-        await provider.requestQuotes({
+        const [quote] = await provider.requestQuotes({
             ...command,
-            recipient: 'BYPsjxa3YuZESQz1dKuBw1QSFCSpecsm8nCQhY5xbU1Z',
+            destinationAsset: 'nep141:xrp.omft.near',
+            recipient,
+            destinationMemo,
             recipientType: 'DESTINATION_CHAIN',
         });
 
         expect(client.createQuote).toHaveBeenCalledWith(
             expect.objectContaining({
-                recipient: 'BYPsjxa3YuZESQz1dKuBw1QSFCSpecsm8nCQhY5xbU1Z',
+                recipient,
+                destinationMemo,
                 recipientType: 'DESTINATION_CHAIN',
                 refundTo: 'alice.near',
                 refundType: 'INTENTS',
             }),
         );
+        expect(quote.executionPackage).toMatchObject({
+            mode: 'intent_sign',
+            payload: { recipient, destinationMemo },
+        });
     });
 
     it('uses 1Click generated intent instead of relying on quote hashes', async () => {

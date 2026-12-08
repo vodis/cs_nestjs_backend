@@ -11,7 +11,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { ProductEventsService } from '../../../../api/product-events/product-events.service';
 import { ApprovedPreparePackage } from '../../domain/models/approved-prepare-package';
-import { SwapQuoteCommand } from '../../domain/models/swap-quote-request';
+import { INTENTS_FUNDING_VERSION, SwapQuoteCommand } from '../../domain/models/swap-quote-request';
 import { SwapRequestValidationService } from '../../domain/services/swap-request-validation.service';
 import { ASSET_REGISTRY_PORT, AssetRegistryPort } from '../ports/asset-registry.port';
 import { QUOTE_PROVIDERS, QuoteProviderPort } from '../ports/quote-provider.port';
@@ -117,6 +117,8 @@ export class PrepareSwapUseCase {
         }
         if (
             packageResult.executionPackage.mode === 'intent_sign' &&
+            command.depositType === 'INTENTS' &&
+            command.intentsFundingVersion === INTENTS_FUNDING_VERSION &&
             command.authMethod === 'near' &&
             command.sourceAssetId &&
             originAsset!.blockchain === 'near'

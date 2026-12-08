@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { PrepareSwapUseCase } from './prepare-swap.use-case';
 import { AssetRegistryPort } from '../ports/asset-registry.port';
 import { QuoteProviderPort } from '../ports/quote-provider.port';
-import { SwapQuoteCommand } from '../../domain/models/swap-quote-request';
+import { INTENTS_FUNDING_VERSION, SwapQuoteCommand } from '../../domain/models/swap-quote-request';
 import { SwapValidationError } from '../../domain/errors/swap-validation.error';
 import { ProductEventsService } from '../../../../api/product-events/product-events.service';
 import { SwapExecutionStorePort } from '../ports/swap-execution-store.port';
@@ -147,7 +147,13 @@ describe('PrepareSwapUseCase', () => {
         expect(result.executionPackage.payload.preparationId).toBe('preparation-1');
     });
 
-    it('attaches the NEAR Intents funding leg to a NEAR-origin intent_sign package', async () => {
+    const fundingModes = [
+        ['INTENTS', INTENTS_FUNDING_VERSION, true],
+        ['INTENTS', undefined, false],
+        ['CONFIDENTIAL_INTENTS', INTENTS_FUNDING_VERSION, false],
+    ] as const;
+
+    it.each(fundingModes)('scopes %s top-up with version %s', async (mode, version, fundsWallet) => {
         const nearCommand: SwapQuoteCommand = {
             ...command,
             originAsset: 'nep141:wrap.near',
@@ -158,9 +164,12 @@ describe('PrepareSwapUseCase', () => {
             recipient: 'alice.near',
             network: 'near:mainnet',
             authMethod: 'near',
+            depositType: mode,
+            refundType: mode,
+            intentsFundingVersion: version,
         };
         const intentsFunding = { version: '1.0.0', required: '1000000000000000000000000', intentsBalance: '0' };
-        funding.prepareIntentsFunding.mockResolvedValueOnce(intentsFunding);
+        funding.prepareIntentsFunding.mockResolvedValue(intentsFunding);
         const provider: QuoteProviderPort = {
             providerId: 'one-click',
             supportsExternalRecipient: true,
@@ -187,11 +196,16 @@ describe('PrepareSwapUseCase', () => {
 
         const result = await createUseCase([provider]).execute(nearCommand, actor);
 
-        expect(funding.prepareIntentsFunding).toHaveBeenCalledWith(
-            expect.objectContaining({ amount: '1000000000000000000000000', signerId: 'alice.near' }),
-            expect.objectContaining({ assetId: 'nep141:wrap.near', blockchain: 'near' }),
-        );
-        expect(result.executionPackage.payload.intentsFunding).toEqual(intentsFunding);
+        if (fundsWallet) {
+            expect(funding.prepareIntentsFunding).toHaveBeenCalledWith(
+                expect.objectContaining({ amount: '1000000000000000000000000', signerId: 'alice.near' }),
+                expect.objectContaining({ assetId: 'nep141:wrap.near', blockchain: 'near' }),
+            );
+            expect(result.executionPackage.payload.intentsFunding).toEqual(intentsFunding);
+        } else {
+            expect(funding.prepareIntentsFunding).not.toHaveBeenCalled();
+            expect(result.executionPackage.payload).not.toHaveProperty('intentsFunding');
+        }
         expect(funding.prepare).not.toHaveBeenCalled();
     });
 

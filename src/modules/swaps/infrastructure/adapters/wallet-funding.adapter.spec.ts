@@ -367,14 +367,14 @@ describe('NEAR Intents funding leg', () => {
         adapter = module.get(WalletFundingAdapter);
     });
 
-    it('skips the deposit leg when the Intents balance already covers the swap', async () => {
+    it.each(['nep141:wrap.near', '1cs_v1:near:nep141:wrap.near'])('reads balance for %s', async (id) => {
         views['intents.near.mt_balance_of'] = '6000000000000000000000000';
-        const funding = await adapter.prepareIntentsFunding(intentsCommand, wrapAsset);
+        const funding = await adapter.prepareIntentsFunding(intentsCommand, { ...wrapAsset, defuseAssetId: id });
         expect(funding).toEqual({
             version: '1.0.0',
             network: 'near:mainnet',
             assetId: 'near:native',
-            executionAssetId: 'nep141:wrap.near',
+            executionAssetId: id,
             account: 'alice.near',
             intentsContract: 'intents.near',
             required: intentsCommand.amount,

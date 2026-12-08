@@ -38,9 +38,8 @@ export class OneClickQuoteProvider implements QuoteProviderPort {
     constructor(private readonly oneClickApiHttpClient: OneClickApiHttpClient) {}
 
     async requestQuotes(command: SwapQuoteCommand): Promise<SwapQuote[]> {
-        const response = (await this.oneClickApiHttpClient.createQuote(
-            this.toOneClickQuoteRequest(command),
-        )) as OneClickQuoteResponse;
+        const request = this.toOneClickQuoteRequest(command);
+        const response = (await this.oneClickApiHttpClient.createQuote(request)) as OneClickQuoteResponse;
 
         const quote = response.quote ?? response;
         const amountIn = quote.amountIn ?? quote.amount_in;
@@ -83,6 +82,10 @@ export class OneClickQuoteProvider implements QuoteProviderPort {
             depositAddress,
             depositMemo,
         };
+        const destination = {
+            recipient: request.recipient,
+            ...(request.destinationMemo !== undefined ? { destinationMemo: request.destinationMemo } : {}),
+        };
 
         return [
             {
@@ -105,6 +108,7 @@ export class OneClickQuoteProvider implements QuoteProviderPort {
                               correlationId: generatedIntent.correlationId,
                               depositAddress,
                               depositMemo,
+                              ...destination,
                           },
                       }
                     : depositAddress
@@ -118,10 +122,7 @@ export class OneClickQuoteProvider implements QuoteProviderPort {
                                 depositAddress,
                                 depositMemo,
                                 expiresAt: expirationTime,
-                                recipient: command.recipient,
-                                ...(command.destinationMemo !== undefined
-                                    ? { destinationMemo: command.destinationMemo }
-                                    : {}),
+                                ...destination,
                             },
                         }
                       : undefined,

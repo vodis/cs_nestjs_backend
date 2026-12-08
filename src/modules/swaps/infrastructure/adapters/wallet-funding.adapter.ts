@@ -15,7 +15,7 @@ import {
     type WalletFundingPort,
 } from '../../application/ports/wallet-funding.port';
 import type { AssetRegistryEntry } from '../../domain/models/asset-registry-entry';
-import type { SwapQuoteCommand } from '../../domain/models/swap-quote-request';
+import { INTENTS_FUNDING_VERSION, type SwapQuoteCommand } from '../../domain/models/swap-quote-request';
 import type { SwapExecutionPackage } from '../../domain/models/swap-quote';
 import { SwapAddressValidationService } from '../../domain/services/swap-address-validation.service';
 
@@ -158,10 +158,9 @@ export class WalletFundingAdapter implements WalletFundingPort {
     async prepareIntentsFunding(command: SwapQuoteCommand, asset: AssetRegistryEntry): Promise<IntentsFunding> {
         if (command.authMethod !== 'near' || asset.blockchain !== 'near' || command.network !== 'near:mainnet')
             throw new BadRequestException('NEAR Intents funding requires a NEAR wallet and a NEAR asset');
-        const tokenId = asset.defuseAssetId;
-        const contract = tokenId.startsWith('nep141:') ? tokenId.slice('nep141:'.length) : '';
-        if (!/^[a-z0-9._-]{2,64}$/.test(contract))
-            throw new BadRequestException('Only NEP-141 assets can fund a NEAR Intents swap');
+        const executionAssetId = asset.defuseAssetId;
+        const contract = /^(?:1cs_v1:near:)?nep141:([a-z0-9._-]{2,64})$/.exec(executionAssetId)?.[1];
+        if (!contract) throw new BadRequestException('Only NEP-141 assets can fund a NEAR Intents swap');
         const nativeNear = command.sourceAssetId === 'near:native';
         if (nativeNear && contract !== 'wrap.near')
             throw new BadRequestException('Native NEAR must use the registered wrapped NEAR route');
@@ -173,14 +172,14 @@ export class WalletFundingAdapter implements WalletFundingPort {
         const balance = this.atomic(
             await this.nearView(NEAR_INTENTS_CONTRACT, 'mt_balance_of', {
                 account_id: command.signerId,
-                token_id: tokenId,
+                token_id: `nep141:${contract}`,
             }),
         );
         const funding: IntentsFunding = {
-            version: '1.0.0',
+            version: INTENTS_FUNDING_VERSION,
             network: 'near:mainnet',
             assetId: command.sourceAssetId ?? asset.assetId,
-            executionAssetId: tokenId,
+            executionAssetId,
             account: command.signerId,
             intentsContract: NEAR_INTENTS_CONTRACT,
             required: required.toString(),
@@ -217,7 +216,7 @@ export class WalletFundingAdapter implements WalletFundingPort {
             kind: nativeNear ? 'near-native' : 'near-token',
             network: 'near:mainnet',
             assetId: funding.assetId,
-            executionAssetId: tokenId,
+            executionAssetId,
             sender: command.signerId,
             destination: NEAR_INTENTS_CONTRACT,
             amount: nativeNear ? (BigInt(shortfall) + BigInt(storageDeposit ?? '0')).toString() : shortfall,

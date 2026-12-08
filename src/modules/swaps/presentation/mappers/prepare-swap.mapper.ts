@@ -23,6 +23,7 @@ export class PrepareSwapMapper {
                 (dto.recipient ? 'DESTINATION_CHAIN' : dto.authMethod === 'near' ? 'INTENTS' : 'DESTINATION_CHAIN'),
             depositType: dto.depositType,
             refundType: dto.refundType,
+            intentsFundingVersion: dto.intentsFundingVersion,
             authMethod: dto.authMethod,
             minDeadlineMs: dto.minDeadlineMs,
         };

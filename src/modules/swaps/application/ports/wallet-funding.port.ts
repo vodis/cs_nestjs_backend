@@ -1,4 +1,4 @@
-import type { SwapQuoteCommand } from '../../domain/models/swap-quote-request';
+import type { INTENTS_FUNDING_VERSION, SwapQuoteCommand } from '../../domain/models/swap-quote-request';
 import type { AssetRegistryEntry } from '../../domain/models/asset-registry-entry';
 import type { SwapExecutionPackage } from '../../domain/models/swap-quote';
 
@@ -44,7 +44,7 @@ export type IntentsDepositAction = {
  * is short, `deposit` is the one wallet transaction that tops it up before the swap intent.
  */
 export type IntentsFunding = {
-    version: '1.0.0';
+    version: typeof INTENTS_FUNDING_VERSION;
     network: 'near:mainnet';
     assetId: string;
     executionAssetId: string;

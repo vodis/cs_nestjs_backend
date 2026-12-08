@@ -7,7 +7,13 @@ import { BadRequestException, Injectable, Optional, ServiceUnavailableException 
 import { Address } from '@ton/core';
 import { ChainRpcService } from '../../../../api/balances/rpc/chain-rpc.service';
 import { TonCenterService } from '../../../../api/balances/ton/ton-center.service';
-import type { WalletFunding, WalletFundingPort } from '../../application/ports/wallet-funding.port';
+import {
+    NEAR_INTENTS_CONTRACT,
+    type IntentsDepositAction,
+    type IntentsFunding,
+    type WalletFunding,
+    type WalletFundingPort,
+} from '../../application/ports/wallet-funding.port';
 import type { AssetRegistryEntry } from '../../domain/models/asset-registry-entry';
 import type { SwapQuoteCommand } from '../../domain/models/swap-quote-request';
 import type { SwapExecutionPackage } from '../../domain/models/swap-quote';
@@ -146,6 +152,103 @@ export class WalletFundingAdapter implements WalletFundingPort {
         }
         await this.assertFunds(funding);
         return funding;
+    }
+
+    /** Reads the signer's NEAR Intents balance and, when short, builds the deposit leg for the gap. */
+    async prepareIntentsFunding(command: SwapQuoteCommand, asset: AssetRegistryEntry): Promise<IntentsFunding> {
+        if (command.authMethod !== 'near' || asset.blockchain !== 'near' || command.network !== 'near:mainnet')
+            throw new BadRequestException('NEAR Intents funding requires a NEAR wallet and a NEAR asset');
+        const tokenId = asset.defuseAssetId;
+        const contract = tokenId.startsWith('nep141:') ? tokenId.slice('nep141:'.length) : '';
+        if (!/^[a-z0-9._-]{2,64}$/.test(contract))
+            throw new BadRequestException('Only NEP-141 assets can fund a NEAR Intents swap');
+        const nativeNear = command.sourceAssetId === 'near:native';
+        if (nativeNear && contract !== 'wrap.near')
+            throw new BadRequestException('Native NEAR must use the registered wrapped NEAR route');
+        if (!nativeNear && command.sourceAssetId && command.sourceAssetId !== asset.assetId)
+            throw new BadRequestException('Funding asset does not match the registered route');
+        if (!/^[1-9]\d*$/.test(command.amount)) throw new BadRequestException('Invalid funding amount');
+
+        const required = BigInt(command.amount);
+        const balance = this.atomic(
+            await this.nearView(NEAR_INTENTS_CONTRACT, 'mt_balance_of', {
+                account_id: command.signerId,
+                token_id: tokenId,
+            }),
+        );
+        const funding: IntentsFunding = {
+            version: '1.0.0',
+            network: 'near:mainnet',
+            assetId: command.sourceAssetId ?? asset.assetId,
+            executionAssetId: tokenId,
+            account: command.signerId,
+            intentsContract: NEAR_INTENTS_CONTRACT,
+            required: required.toString(),
+            intentsBalance: balance.toString(),
+        };
+        if (balance >= required) return funding;
+
+        const shortfall = (required - balance).toString();
+        if ((await this.nearView(contract, 'storage_balance_of', { account_id: NEAR_INTENTS_CONTRACT })) === null)
+            throw new BadRequestException('NEAR Intents cannot receive this token yet');
+        const actions: IntentsDepositAction[] = [];
+        let storageDeposit: string | undefined;
+        if (nativeNear) {
+            // Wrapping credits wNEAR to the signer, who must be registered on wrap.near first.
+            if ((await this.nearView(contract, 'storage_balance_of', { account_id: command.signerId })) === null) {
+                storageDeposit = await this.storageMinimum(contract);
+                actions.push({
+                    methodName: 'storage_deposit',
+                    args: { account_id: command.signerId, registration_only: true },
+                    gas: '30000000000000',
+                    deposit: storageDeposit,
+                });
+            }
+            actions.push({ methodName: 'near_deposit', args: {}, gas: '10000000000000', deposit: shortfall });
+        }
+        actions.push({
+            methodName: 'ft_transfer_call',
+            args: { receiver_id: NEAR_INTENTS_CONTRACT, amount: shortfall, msg: command.signerId },
+            gas: '100000000000000',
+            deposit: '1',
+        });
+        await this.assertFunds({
+            version: '1.0.0',
+            kind: nativeNear ? 'near-native' : 'near-token',
+            network: 'near:mainnet',
+            assetId: funding.assetId,
+            executionAssetId: tokenId,
+            sender: command.signerId,
+            destination: NEAR_INTENTS_CONTRACT,
+            amount: nativeNear ? (BigInt(shortfall) + BigInt(storageDeposit ?? '0')).toString() : shortfall,
+            ...(nativeNear ? {} : { tokenContract: contract }),
+        });
+        funding.deposit = {
+            kind: nativeNear ? 'near-native-wrap' : 'near-token',
+            tokenContract: contract,
+            amount: shortfall,
+            actions,
+        };
+        return funding;
+    }
+
+    private async storageMinimum(contract: string): Promise<string> {
+        const bounds: unknown = await this.nearView(contract, 'storage_balance_bounds', {});
+        if (
+            !bounds ||
+            typeof bounds !== 'object' ||
+            !('min' in bounds) ||
+            typeof bounds.min !== 'string' ||
+            !/^\d+$/.test(bounds.min)
+        )
+            throw new BadRequestException('Invalid token storage requirements');
+        return bounds.min;
+    }
+
+    private atomic(value: unknown): bigint {
+        if (typeof value !== 'string' || !/^\d+$/.test(value))
+            throw new ServiceUnavailableException('NEAR Intents balance is unavailable');
+        return BigInt(value);
     }
 
     private async prepareAdditionalFamily(

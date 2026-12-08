@@ -115,6 +115,18 @@ export class PrepareSwapUseCase {
             if (funding.expiresAt && Date.parse(funding.expiresAt) < Date.parse(packageResult.quoteExpiration))
                 packageResult.quoteExpiration = funding.expiresAt;
         }
+        if (
+            packageResult.executionPackage.mode === 'intent_sign' &&
+            command.authMethod === 'near' &&
+            command.sourceAssetId &&
+            originAsset!.blockchain === 'near'
+        ) {
+            // NEAR-chain origins are quoted from the Intents balance; tell the wallet how much it must deposit first.
+            packageResult.executionPackage.payload.intentsFunding = await this.funding.prepareIntentsFunding(
+                { ...command, amount: bestQuote.amountIn },
+                originAsset!,
+            );
+        }
         const expiresAt = new Date(packageResult.quoteExpiration);
         if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
             throw new BadGatewayException({

@@ -53,7 +53,7 @@ describe('PrepareSwapUseCase', () => {
         isOwnedByUser: jest.fn().mockResolvedValue(true),
     } as jest.Mocked<SwapWalletAuthorizationPort>;
 
-    const funding = { prepare: jest.fn(), nativeMaximum: jest.fn() };
+    const funding = { prepare: jest.fn(), nativeMaximum: jest.fn(), prepareIntentsFunding: jest.fn() };
     const createUseCase = (providers: QuoteProviderPort[]) =>
         new PrepareSwapUseCase(
             assetRegistry,
@@ -145,6 +145,74 @@ describe('PrepareSwapUseCase', () => {
         });
         expect(result.signatureStandard).toBe('erc191');
         expect(result.executionPackage.payload.preparationId).toBe('preparation-1');
+    });
+
+    it('attaches the NEAR Intents funding leg to a NEAR-origin intent_sign package', async () => {
+        const nearCommand: SwapQuoteCommand = {
+            ...command,
+            originAsset: 'nep141:wrap.near',
+            sourceAssetId: 'near:native',
+            destinationAsset: 'nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near',
+            amount: '1000000000000000000000000',
+            signerId: 'alice.near',
+            recipient: 'alice.near',
+            network: 'near:mainnet',
+            authMethod: 'near',
+        };
+        const intentsFunding = { version: '1.0.0', required: '1000000000000000000000000', intentsBalance: '0' };
+        funding.prepareIntentsFunding.mockResolvedValueOnce(intentsFunding);
+        const provider: QuoteProviderPort = {
+            providerId: 'one-click',
+            supportsExternalRecipient: true,
+            requestQuotes: jest.fn().mockResolvedValue([
+                {
+                    providerId: 'one-click',
+                    executionMode: 'intent_sign',
+                    quoteHashes: [],
+                    originAsset: nearCommand.originAsset,
+                    destinationAsset: nearCommand.destinationAsset,
+                    amountIn: '1000000000000000000000000',
+                    amountOut: '2500000',
+                    expirationTime: nearCommand.deadline,
+                    executionPackage: {
+                        providerId: 'one-click',
+                        mode: 'intent_sign',
+                        protocol: 'near-intents',
+                        requiredAction: 'sign',
+                        payload: { intent: { intent: 'swap_transfer' }, depositAddress: 'deposit.near' },
+                    },
+                },
+            ]),
+        };
+
+        const result = await createUseCase([provider]).execute(nearCommand, actor);
+
+        expect(funding.prepareIntentsFunding).toHaveBeenCalledWith(
+            expect.objectContaining({ amount: '1000000000000000000000000', signerId: 'alice.near' }),
+            expect.objectContaining({ assetId: 'nep141:wrap.near', blockchain: 'near' }),
+        );
+        expect(result.executionPackage.payload.intentsFunding).toEqual(intentsFunding);
+        expect(funding.prepare).not.toHaveBeenCalled();
+    });
+
+    it('does not read Intents funding for EVM-signed intent swaps', async () => {
+        const provider: QuoteProviderPort = {
+            providerId: 'solver-relay',
+            requestQuotes: jest.fn().mockResolvedValue([
+                {
+                    providerId: 'solver-relay',
+                    executionMode: 'intent_sign',
+                    quoteHashes: ['0xquote-hash'],
+                    originAsset: command.originAsset,
+                    destinationAsset: command.destinationAsset,
+                    amountIn: '1000000',
+                    amountOut: '2500000000000000000000000',
+                    expirationTime: command.deadline,
+                },
+            ]),
+        };
+        await createUseCase([provider]).execute({ ...command, sourceAssetId: command.originAsset }, actor);
+        expect(funding.prepareIntentsFunding).not.toHaveBeenCalled();
     });
 
     it('funds exact-output swaps with quoted source atomics, never destination atomics', async () => {

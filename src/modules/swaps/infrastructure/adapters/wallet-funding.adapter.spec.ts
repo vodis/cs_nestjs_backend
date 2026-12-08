@@ -301,3 +301,177 @@ describe('EVM and TON funding boundaries', () => {
         await expect(prepare('ton', undefined, 'nep245:v2_1.omni.hot.tg:1117_')).rejects.toThrow('Insufficient TON');
     });
 });
+
+describe('NEAR Intents funding leg', () => {
+    const rpc = { request: jest.fn() };
+    let adapter: WalletFundingAdapter;
+    let views: Record<string, unknown>;
+    let nativeBalance: string;
+    const intentsCommand: SwapQuoteCommand = {
+        ...command,
+        originAsset: 'nep141:wrap.near',
+        sourceAssetId: 'near:native',
+        destinationAsset: 'nep141:bnb.omdep.near',
+        amount: '5000000000000000000000000',
+        signerId: 'alice.near',
+        recipient: '0x238157d1f30beb137a82f8ec97d3600297c2f53b',
+        depositType: 'INTENTS',
+        refundType: 'INTENTS',
+    };
+    const wrapAsset = {
+        assetId: 'nep141:wrap.near',
+        defuseAssetId: 'nep141:wrap.near',
+        symbol: 'wNEAR',
+        decimals: 24,
+        blockchain: 'near',
+        contractAddress: 'wrap.near',
+    };
+
+    beforeEach(async () => {
+        nativeBalance = '100000000000000000000000000';
+        views = {
+            'intents.near.mt_balance_of': '0',
+            'wrap.near.storage_balance_of:intents.near': { total: '1', available: '0' },
+            'wrap.near.storage_balance_of:alice.near': null,
+            'wrap.near.storage_balance_bounds': { min: '1250000000000000000000' },
+            'usdt.tether-token.near.storage_balance_of:intents.near': { total: '1', available: '0' },
+            'usdt.tether-token.near.ft_balance_of': '9000000',
+        };
+        rpc.request.mockReset();
+        rpc.request.mockImplementation(
+            async (
+                _network: string,
+                method: string,
+                args: { account_id?: string; method_name?: string; request_type?: string; args_base64?: string },
+            ) => {
+                if (method === 'gas_price') return { result: { gas_price: '100000000' } };
+                if (method === 'EXPERIMENTAL_protocol_config')
+                    return { result: { runtime_config: { storage_amount_per_byte: '10000000000000000000' } } };
+                if (args.request_type === 'view_account')
+                    return { result: { amount: nativeBalance, locked: '0', storage_usage: 100 } };
+                const callArgs = JSON.parse(Buffer.from(args.args_base64 ?? '', 'base64').toString('utf8'));
+                const key =
+                    args.method_name === 'storage_balance_of'
+                        ? `${args.account_id}.storage_balance_of:${callArgs.account_id}`
+                        : `${args.account_id}.${args.method_name}`;
+                return { result: { result: [...Buffer.from(JSON.stringify(views[key] ?? null))] } };
+            },
+        );
+        const module = await Test.createTestingModule({
+            providers: [
+                WalletFundingAdapter,
+                { provide: ChainRpcService, useValue: rpc },
+                { provide: TonCenterService, useValue: { getNativeBalance: jest.fn() } },
+            ],
+        }).compile();
+        adapter = module.get(WalletFundingAdapter);
+    });
+
+    it('skips the deposit leg when the Intents balance already covers the swap', async () => {
+        views['intents.near.mt_balance_of'] = '6000000000000000000000000';
+        const funding = await adapter.prepareIntentsFunding(intentsCommand, wrapAsset);
+        expect(funding).toEqual({
+            version: '1.0.0',
+            network: 'near:mainnet',
+            assetId: 'near:native',
+            executionAssetId: 'nep141:wrap.near',
+            account: 'alice.near',
+            intentsContract: 'intents.near',
+            required: intentsCommand.amount,
+            intentsBalance: '6000000000000000000000000',
+        });
+        expect(rpc.request).toHaveBeenCalledWith(
+            'near:mainnet',
+            'query',
+            expect.objectContaining({
+                account_id: 'intents.near',
+                method_name: 'mt_balance_of',
+                args_base64: Buffer.from(
+                    JSON.stringify({ account_id: 'alice.near', token_id: 'nep141:wrap.near' }),
+                ).toString('base64'),
+            }),
+        );
+    });
+
+    it('registers, wraps and deposits only the native NEAR shortfall into Intents', async () => {
+        views['intents.near.mt_balance_of'] = '1000000000000000000000000';
+        const funding = await adapter.prepareIntentsFunding(intentsCommand, wrapAsset);
+        expect(funding.deposit).toEqual({
+            kind: 'near-native-wrap',
+            tokenContract: 'wrap.near',
+            amount: '4000000000000000000000000',
+            actions: [
+                {
+                    methodName: 'storage_deposit',
+                    args: { account_id: 'alice.near', registration_only: true },
+                    gas: '30000000000000',
+                    deposit: '1250000000000000000000',
+                },
+                { methodName: 'near_deposit', args: {}, gas: '10000000000000', deposit: '4000000000000000000000000' },
+                {
+                    methodName: 'ft_transfer_call',
+                    args: { receiver_id: 'intents.near', amount: '4000000000000000000000000', msg: 'alice.near' },
+                    gas: '100000000000000',
+                    deposit: '1',
+                },
+            ],
+        });
+    });
+
+    it('omits wrap.near registration for a registered signer', async () => {
+        views['wrap.near.storage_balance_of:alice.near'] = { total: '1', available: '0' };
+        const funding = await adapter.prepareIntentsFunding(intentsCommand, wrapAsset);
+        expect(funding.deposit?.actions.map((action) => action.methodName)).toEqual([
+            'near_deposit',
+            'ft_transfer_call',
+        ]);
+    });
+
+    it('deposits a NEP-141 token with ft_transfer_call only', async () => {
+        const usdt = {
+            ...wrapAsset,
+            assetId: 'nep141:usdt.tether-token.near',
+            defuseAssetId: 'nep141:usdt.tether-token.near',
+            symbol: 'USDT',
+            decimals: 6,
+            contractAddress: 'usdt.tether-token.near',
+        };
+        const funding = await adapter.prepareIntentsFunding(
+            {
+                ...intentsCommand,
+                originAsset: usdt.assetId,
+                sourceAssetId: usdt.assetId,
+                amount: '2500000',
+            },
+            usdt,
+        );
+        expect(funding.deposit).toEqual({
+            kind: 'near-token',
+            tokenContract: 'usdt.tether-token.near',
+            amount: '2500000',
+            actions: [
+                {
+                    methodName: 'ft_transfer_call',
+                    args: { receiver_id: 'intents.near', amount: '2500000', msg: 'alice.near' },
+                    gas: '100000000000000',
+                    deposit: '1',
+                },
+            ],
+        });
+    });
+
+    it('rejects a shortfall the wallet cannot cover and non-NEAR wallets', async () => {
+        nativeBalance = '1000000000000000000000000';
+        await expect(adapter.prepareIntentsFunding(intentsCommand, wrapAsset)).rejects.toThrow('Insufficient NEAR');
+        await expect(
+            adapter.prepareIntentsFunding({ ...intentsCommand, authMethod: 'evm' }, wrapAsset),
+        ).rejects.toThrow('requires a NEAR wallet');
+    });
+
+    it('fails closed when the Intents balance cannot be read', async () => {
+        views['intents.near.mt_balance_of'] = { unexpected: true };
+        await expect(adapter.prepareIntentsFunding(intentsCommand, wrapAsset)).rejects.toThrow(
+            'NEAR Intents balance is unavailable',
+        );
+    });
+});

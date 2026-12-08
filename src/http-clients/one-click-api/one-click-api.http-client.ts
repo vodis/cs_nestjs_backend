@@ -22,6 +22,9 @@ export type OneClickQuoteRequest = {
     deadline: string;
 };
 
+/** 1Click answers this 400 when it has no route for the origin/destination/funding combination right now. */
+const ONE_CLICK_ROUTE_UNAVAILABLE_MESSAGE = 'Quoting for this pair is not available';
+
 export type OneClickIntentStandard = 'nep413' | 'erc191';
 
 export type OneClickGenerateIntentRequest = {
@@ -106,7 +109,7 @@ export class OneClickApiHttpClient {
                 error.response.status >= 400 &&
                 error.response.status < 500
             ) {
-                throw new BadRequestException(error.response.data);
+                throw new BadRequestException(this.withRouteUnavailableCode(error.response.data));
             }
             if (isAxiosError(error) && error.response?.status === 400 && rejection === 'submit') {
                 throw new BadRequestException({
@@ -119,6 +122,21 @@ export class OneClickApiHttpClient {
                 message: '1Click request failed',
             });
         }
+    }
+
+    /** Gives the clients a stable code so they never have to match provider prose. */
+    private withRouteUnavailableCode(data: unknown): unknown {
+        if (
+            data &&
+            typeof data === 'object' &&
+            !Array.isArray(data) &&
+            !('code' in data) &&
+            'message' in data &&
+            data.message === ONE_CLICK_ROUTE_UNAVAILABLE_MESSAGE
+        ) {
+            return { ...data, code: 'ROUTE_UNAVAILABLE' };
+        }
+        return data;
     }
 
     private authHeaders(): Record<string, string> | undefined {

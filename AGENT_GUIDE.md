@@ -30,6 +30,19 @@ Use **this file** as the single anchor when starting a new task or onboarding an
   commit there, push it, and open the PR back to `develop`.
 - Do not open service task-branch PRs directly to `main`/`master`.
 
+## Pull request descriptions
+
+Every pull request must use [`.github/pull_request_template.md`](.github/pull_request_template.md).
+Any AI agent that opens a PR must:
+
+- fill in every section of the template and never open a PR with an empty
+  description;
+- attach before/after screenshots (desktop, tablet and mobile) for UI changes;
+- include a Mermaid diagram (sequence or flow) of the new or changed flow for
+  logic changes;
+- link the Linear issue (`CS-XX`) and give the reviewer steps to test;
+- add no AI watermarks or `Co-authored-by` trailers to commits or the PR body.
+
 ## Package Manager Policy
 
 - Use `pnpm` for dependency installation, lockfile generation, audits, and

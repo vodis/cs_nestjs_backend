@@ -32,16 +32,9 @@ Use **this file** as the single anchor when starting a new task or onboarding an
 
 ## Pull request descriptions
 
-Every pull request must use [`.github/pull_request_template.md`](.github/pull_request_template.md).
-Any AI agent that opens a PR must:
-
-- fill in every section of the template and never open a PR with an empty
-  description;
-- attach before/after screenshots (desktop, tablet and mobile) for UI changes;
-- include a Mermaid diagram (sequence or flow) of the new or changed flow for
-  logic changes;
-- link the Linear issue (`CS-XX`) and give the reviewer steps to test;
-- add no AI watermarks or `Co-authored-by` trailers to commits or the PR body.
+Complete the applicable sections of the
+[pull request template](.github/pull_request_template.md). Follow the
+[central documentation policy](https://github.com/vodis/cs_orchestrator/blob/main/docs/development/AGENTS_GUIDE.md#15-document-maintenance-rule).
 
 ## Package Manager Policy
 

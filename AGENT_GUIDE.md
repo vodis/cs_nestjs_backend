@@ -30,6 +30,12 @@ Use **this file** as the single anchor when starting a new task or onboarding an
   commit there, push it, and open the PR back to `develop`.
 - Do not open service task-branch PRs directly to `main`/`master`.
 
+## Pull request descriptions
+
+Complete the applicable sections of the
+[pull request template](.github/pull_request_template.md). Follow the
+[central documentation policy](https://github.com/vodis/cs_orchestrator/blob/main/docs/development/AGENTS_GUIDE.md#15-document-maintenance-rule).
+
 ## Package Manager Policy
 
 - Use `pnpm` for dependency installation, lockfile generation, audits, and

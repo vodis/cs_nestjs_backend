@@ -50,6 +50,8 @@ export type IntentsFunding = {
     executionAssetId: string;
     account: string;
     intentsContract: typeof NEAR_INTENTS_CONTRACT;
+    tokenContract: string;
+    signerPublicKey: string;
     required: string;
     intentsBalance: string;
     deposit?: {
@@ -60,6 +62,8 @@ export type IntentsFunding = {
     };
 };
 
+export type IntentsTopUpStatus = 'PENDING' | 'CREDITED' | 'FINAL_WITHOUT_CREDIT';
+
 export interface WalletFundingPort {
     nativeMaximum(network: string, account: string): Promise<string>;
     prepare(
@@ -68,5 +72,13 @@ export interface WalletFundingPort {
         execution: SwapExecutionPackage,
     ): Promise<WalletFunding>;
     prepareIntentsFunding(command: SwapQuoteCommand, asset: AssetRegistryEntry): Promise<IntentsFunding>;
+    checkIntentsTopUp(input: {
+        account: string;
+        tokenContract: string;
+        required: string;
+        amount: string;
+        createdAt: Date;
+        transactionHash: string;
+    }): Promise<IntentsTopUpStatus>;
 }
 export const WALLET_FUNDING = Symbol('WALLET_FUNDING');

@@ -1,11 +1,12 @@
 import { SwapValidationError } from '../../domain/errors/swap-validation.error';
-import { WALLET_FUNDING, WalletFundingPort } from '../ports/wallet-funding.port';
+import { IntentsTopUpStatus, WALLET_FUNDING, WalletFundingPort } from '../ports/wallet-funding.port';
 import {
     BadGatewayException,
     BadRequestException,
     ForbiddenException,
     Inject,
     Injectable,
+    NotFoundException,
     ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -214,6 +215,38 @@ export class PrepareSwapUseCase {
     getMaxSlippageBps(): number {
         const configured = Number(this.configService.get('SWAP_MAX_SLIPPAGE_BPS') || 1000);
         return Number.isFinite(configured) && configured > 0 ? configured : 1000;
+    }
+
+    async checkIntentsTopUp(id: string, userId: string, transactionHash: string): Promise<IntentsTopUpStatus> {
+        const preparation = await this.executionStore.findPreparation(id);
+        if (preparation?.userId !== userId || preparation.userChainType !== 'near' || !preparation.createdAt)
+            throw new NotFoundException('NEAR Intents top-up not found.');
+        const funding = preparation.executionPayload.intentsFunding;
+        if (
+            !funding ||
+            typeof funding !== 'object' ||
+            !('version' in funding) ||
+            funding.version !== INTENTS_FUNDING_VERSION ||
+            !('tokenContract' in funding) ||
+            typeof funding.tokenContract !== 'string' ||
+            !('required' in funding) ||
+            typeof funding.required !== 'string' ||
+            !/^[1-9]\d*$/.test(funding.required) ||
+            !('deposit' in funding) ||
+            !funding.deposit ||
+            typeof funding.deposit !== 'object' ||
+            !('amount' in funding.deposit) ||
+            typeof funding.deposit.amount !== 'string'
+        )
+            throw new NotFoundException('NEAR Intents top-up not found.');
+        return this.funding.checkIntentsTopUp({
+            account: preparation.userAddress,
+            tokenContract: funding.tokenContract,
+            required: funding.required,
+            amount: funding.deposit.amount,
+            createdAt: preparation.createdAt,
+            transactionHash,
+        });
     }
 
     private swapMetadata(command: SwapQuoteCommand): Record<string, unknown> {

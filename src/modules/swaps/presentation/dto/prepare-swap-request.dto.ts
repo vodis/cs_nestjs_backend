@@ -86,6 +86,11 @@ export class PrepareSwapRequestDto {
     @IsIn([INTENTS_FUNDING_VERSION])
     intentsFundingVersion?: typeof INTENTS_FUNDING_VERSION;
 
+    @ApiPropertyOptional({ description: 'Active NEAR wallet signing key for public Intents funding' })
+    @IsOptional()
+    @Matches(/^ed25519:[1-9A-HJ-NP-Za-km-z]{32,44}$/)
+    nearSignerPublicKey?: string;
+
     @ApiProperty({ example: 'evm' })
     @IsIn(['evm', 'near', 'ton', 'solana', 'bitcoin'])
     authMethod: 'evm' | 'near' | 'ton' | 'solana' | 'bitcoin';

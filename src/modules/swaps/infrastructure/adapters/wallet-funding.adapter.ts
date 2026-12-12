@@ -11,6 +11,7 @@ import {
     NEAR_INTENTS_CONTRACT,
     type IntentsDepositAction,
     type IntentsFunding,
+    type IntentsTopUpStatus,
     type WalletFunding,
     type WalletFundingPort,
 } from '../../application/ports/wallet-funding.port';
@@ -18,6 +19,11 @@ import type { AssetRegistryEntry } from '../../domain/models/asset-registry-entr
 import { INTENTS_FUNDING_VERSION, type SwapQuoteCommand } from '../../domain/models/swap-quote-request';
 import type { SwapExecutionPackage } from '../../domain/models/swap-quote';
 import { SwapAddressValidationService } from '../../domain/services/swap-address-validation.service';
+
+function nearReceiptGasPrice(value: string): bigint {
+    const gasPrice = BigInt(value);
+    return gasPrice < 1_000_000_000n ? 1_000_000_000n : gasPrice;
+}
 
 @Injectable()
 export class WalletFundingAdapter implements WalletFundingPort {
@@ -57,7 +63,7 @@ export class WalletFundingAdapter implements WalletFundingPort {
             const storage =
                 BigInt(state.result.storage_usage) * BigInt(protocol.result.runtime_config.storage_amount_per_byte) -
                 BigInt(state.result.locked);
-            reserve = (storage > 0n ? storage : 0n) + BigInt(gas.result.gas_price) * 150_000_000_000_000n;
+            reserve = (storage > 0n ? storage : 0n) + nearReceiptGasPrice(gas.result.gas_price) * 150_000_000_000_000n;
         } else if (network === 'ton:mainnet') {
             balance = BigInt(await this.ton.getNativeBalance(network, account));
             reserve = 20_000_000n;
@@ -159,22 +165,35 @@ export class WalletFundingAdapter implements WalletFundingPort {
         if (command.authMethod !== 'near' || asset.blockchain !== 'near' || command.network !== 'near:mainnet')
             throw new BadRequestException('NEAR Intents funding requires a NEAR wallet and a NEAR asset');
         const executionAssetId = asset.defuseAssetId;
-        const contract = /^(?:1cs_v1:near:)?nep141:([a-z0-9._-]{2,64})$/.exec(executionAssetId)?.[1];
+        const contract = asset.nearTokenContract;
         if (!contract) throw new BadRequestException('Only NEP-141 assets can fund a NEAR Intents swap');
         const nativeNear = command.sourceAssetId === 'near:native';
-        if (nativeNear && contract !== 'wrap.near')
+        if (nativeNear && command.sourceAssetId !== asset.nativeFundingSourceAssetId)
             throw new BadRequestException('Native NEAR must use the registered wrapped NEAR route');
         if (!nativeNear && command.sourceAssetId && command.sourceAssetId !== asset.assetId)
             throw new BadRequestException('Funding asset does not match the registered route');
         if (!/^[1-9]\d*$/.test(command.amount)) throw new BadRequestException('Invalid funding amount');
 
-        const required = BigInt(command.amount);
-        const balance = this.atomic(
-            await this.nearView(NEAR_INTENTS_CONTRACT, 'mt_balance_of', {
+        const signerPublicKey = command.nearSignerPublicKey;
+        if (!signerPublicKey || !/^ed25519:[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(signerPublicKey))
+            throw new BadRequestException({
+                code: 'INTENTS_SIGNING_KEY_REQUIRED',
+                message: 'Reconnect a NEAR wallet that exposes its signing key before funding a swap.',
+            });
+        if (
+            (await this.nearView(NEAR_INTENTS_CONTRACT, 'has_public_key', {
                 account_id: command.signerId,
-                token_id: `nep141:${contract}`,
-            }),
-        );
+                public_key: signerPublicKey,
+            })) !== true
+        ) {
+            throw new BadRequestException({
+                code: 'INTENTS_SIGNING_KEY_UNREGISTERED',
+                message: 'Register this wallet signing key with NEAR Intents before funding a swap.',
+            });
+        }
+
+        const required = BigInt(command.amount);
+        const { balance } = await this.intentsBalance(command.signerId, contract);
         const funding: IntentsFunding = {
             version: INTENTS_FUNDING_VERSION,
             network: 'near:mainnet',
@@ -182,6 +201,8 @@ export class WalletFundingAdapter implements WalletFundingPort {
             executionAssetId,
             account: command.signerId,
             intentsContract: NEAR_INTENTS_CONTRACT,
+            tokenContract: contract,
+            signerPublicKey,
             required: required.toString(),
             intentsBalance: balance.toString(),
         };
@@ -191,16 +212,14 @@ export class WalletFundingAdapter implements WalletFundingPort {
         if ((await this.nearView(contract, 'storage_balance_of', { account_id: NEAR_INTENTS_CONTRACT })) === null)
             throw new BadRequestException('NEAR Intents cannot receive this token yet');
         const actions: IntentsDepositAction[] = [];
-        let storageDeposit: string | undefined;
         if (nativeNear) {
             // Wrapping credits wNEAR to the signer, who must be registered on wrap.near first.
             if ((await this.nearView(contract, 'storage_balance_of', { account_id: command.signerId })) === null) {
-                storageDeposit = await this.storageMinimum(contract);
                 actions.push({
                     methodName: 'storage_deposit',
                     args: { account_id: command.signerId, registration_only: true },
                     gas: '30000000000000',
-                    deposit: storageDeposit,
+                    deposit: await this.storageMinimum(contract),
                 });
             }
             actions.push({ methodName: 'near_deposit', args: {}, gas: '10000000000000', deposit: shortfall });
@@ -211,17 +230,20 @@ export class WalletFundingAdapter implements WalletFundingPort {
             gas: '100000000000000',
             deposit: '1',
         });
-        await this.assertFunds({
-            version: '1.0.0',
-            kind: nativeNear ? 'near-native' : 'near-token',
-            network: 'near:mainnet',
-            assetId: funding.assetId,
-            executionAssetId,
-            sender: command.signerId,
-            destination: NEAR_INTENTS_CONTRACT,
-            amount: nativeNear ? (BigInt(shortfall) + BigInt(storageDeposit ?? '0')).toString() : shortfall,
-            ...(nativeNear ? {} : { tokenContract: contract }),
-        });
+        await this.assertFunds(
+            {
+                version: '1.0.0',
+                kind: nativeNear ? 'near-native' : 'near-token',
+                network: 'near:mainnet',
+                assetId: funding.assetId,
+                executionAssetId,
+                sender: command.signerId,
+                destination: NEAR_INTENTS_CONTRACT,
+                amount: shortfall,
+                ...(nativeNear ? {} : { tokenContract: contract }),
+            },
+            actions,
+        );
         funding.deposit = {
             kind: nativeNear ? 'near-native-wrap' : 'near-token',
             tokenContract: contract,
@@ -229,6 +251,96 @@ export class WalletFundingAdapter implements WalletFundingPort {
             actions,
         };
         return funding;
+    }
+
+    async checkIntentsTopUp(input: {
+        account: string;
+        tokenContract: string;
+        required: string;
+        amount: string;
+        createdAt: Date;
+        transactionHash: string;
+    }): Promise<IntentsTopUpStatus> {
+        const { result } = await this.rpc.request<{
+            final_execution_status?: string;
+            transaction_outcome?: { block_hash: string };
+            receipts_outcome?: { block_hash: string }[];
+            transaction?: {
+                signer_id: string;
+                receiver_id: string;
+                actions: { FunctionCall?: { method_name: string; args: string } }[];
+            };
+        }>('near:mainnet', 'tx', {
+            tx_hash: input.transactionHash,
+            sender_account_id: input.account,
+            wait_until: 'NONE',
+        });
+        if (result.final_execution_status !== 'FINAL') return 'PENDING';
+        const tx = result.transaction;
+        const call = tx?.actions?.at(-1)?.FunctionCall;
+        const args = Buffer.from(call?.args ?? '', 'base64').toString('utf8');
+        let transfer: unknown;
+        try {
+            transfer = JSON.parse(args);
+        } catch {
+            throw new BadRequestException('The transaction does not match this NEAR Intents top-up.');
+        }
+        if (
+            tx?.signer_id !== input.account ||
+            tx.receiver_id !== input.tokenContract ||
+            call?.method_name !== 'ft_transfer_call' ||
+            !transfer ||
+            typeof transfer !== 'object' ||
+            !('receiver_id' in transfer) ||
+            transfer.receiver_id !== NEAR_INTENTS_CONTRACT ||
+            !('msg' in transfer) ||
+            transfer.msg !== input.account ||
+            !('amount' in transfer) ||
+            transfer.amount !== input.amount
+        )
+            throw new BadRequestException('The transaction does not match this NEAR Intents top-up.');
+        const blockHash = result.transaction_outcome?.block_hash;
+        if (!blockHash) throw new ServiceUnavailableException('NEAR transaction block is unavailable.');
+        const { result: block } = await this.rpc.request<{ header: { timestamp_nanosec: string; height: number } }>(
+            'near:mainnet',
+            'block',
+            { block_id: blockHash },
+        );
+        const timestamp = block.header.timestamp_nanosec;
+        if (!/^\d+$/.test(timestamp) || BigInt(timestamp) < BigInt(input.createdAt.getTime()) * 1_000_000n)
+            throw new BadRequestException('The NEAR transaction predates this top-up.');
+
+        if (!result.receipts_outcome) return 'PENDING';
+        const receiptBlocks = [...new Set(result.receipts_outcome.map((receipt) => receipt.block_hash))];
+        const [view, ...receiptHeights] = await Promise.all([
+            this.intentsBalance(input.account, input.tokenContract),
+            ...receiptBlocks.map(async (hash) => {
+                const { result } = await this.rpc.request<{ header: { height: number } }>('near:mainnet', 'block', {
+                    block_id: hash,
+                });
+                return result.header.height;
+            }),
+        ]);
+        if (
+            !Number.isSafeInteger(view.blockHeight) ||
+            !Number.isSafeInteger(block.header.height) ||
+            block.header.height >= view.blockHeight ||
+            receiptHeights.some((height) => !Number.isSafeInteger(height) || height >= view.blockHeight)
+        )
+            return 'PENDING';
+        if (view.balance >= BigInt(input.required)) return 'CREDITED';
+        return 'FINAL_WITHOUT_CREDIT';
+    }
+
+    private async intentsBalance(
+        account: string,
+        tokenContract: string,
+    ): Promise<{ balance: bigint; blockHeight: number }> {
+        const { value, blockHeight } = await this.nearCall(NEAR_INTENTS_CONTRACT, 'mt_balance_of', {
+            account_id: account,
+            token_id: `nep141:${tokenContract}`,
+        });
+        return { balance: this.atomic(value), blockHeight };
     }
 
     private async storageMinimum(contract: string): Promise<string> {
@@ -297,7 +409,7 @@ export class WalletFundingAdapter implements WalletFundingPort {
         return funding;
     }
 
-    private async assertFunds(funding: WalletFunding): Promise<void> {
+    private async assertFunds(funding: WalletFunding, nearActions?: readonly IntentsDepositAction[]): Promise<void> {
         const amount = BigInt(funding.amount);
         if (funding.kind.startsWith('evm-')) {
             const erc20 = new Interface([
@@ -350,8 +462,19 @@ export class WalletFundingAdapter implements WalletFundingPort {
                 BigInt(account.result.storage_usage) * BigInt(protocol.result.runtime_config.storage_amount_per_byte);
             const locked = BigInt(account.result.locked);
             const reserve = storage > locked ? storage - locked : 0n;
-            const send = funding.kind === 'near-native' ? amount : 1n + BigInt(funding.storageDeposit ?? '0');
-            const fee = BigInt(gas.result.gas_price) * 100_000_000_000_000n;
+            const send = nearActions
+                ? nearActions.reduce((total, action) => total + BigInt(action.deposit), 0n)
+                : funding.kind === 'near-native'
+                  ? amount
+                  : 1n + BigInt(funding.storageDeposit ?? '0');
+            const receiptGas = nearActions
+                ? nearActions.reduce((total, action) => total + BigInt(action.gas), 10_000_000_000_000n)
+                : 100_000_000_000_000n;
+            // The NEAR receipt purchase price has a 1 NEAR per Pgas floor.
+            const receiptGasPrice = nearActions
+                ? nearReceiptGasPrice(gas.result.gas_price)
+                : BigInt(gas.result.gas_price);
+            const fee = receiptGasPrice * receiptGas;
             if (BigInt(account.result.amount) < reserve + send + fee)
                 throw new BadRequestException('Insufficient NEAR for transfer, storage and network fees');
         } else {
@@ -369,13 +492,21 @@ export class WalletFundingAdapter implements WalletFundingPort {
     }
 
     private async nearView(contract: string, method: string, args: object): Promise<unknown> {
-        const { result } = await this.rpc.request<{ result: number[] }>('near:mainnet', 'query', {
+        return (await this.nearCall(contract, method, args)).value;
+    }
+
+    private async nearCall(
+        contract: string,
+        method: string,
+        args: object,
+    ): Promise<{ value: unknown; blockHeight: number }> {
+        const { result } = await this.rpc.request<{ result: number[]; block_height: number }>('near:mainnet', 'query', {
             request_type: 'call_function',
             finality: 'final',
             account_id: contract,
             method_name: method,
             args_base64: Buffer.from(JSON.stringify(args)).toString('base64'),
         });
-        return JSON.parse(Buffer.from(result.result).toString('utf8'));
+        return { value: JSON.parse(Buffer.from(result.result).toString('utf8')), blockHeight: result.block_height };
     }
 }

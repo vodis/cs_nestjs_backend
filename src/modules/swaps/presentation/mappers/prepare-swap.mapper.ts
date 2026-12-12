@@ -24,6 +24,7 @@ export class PrepareSwapMapper {
             depositType: dto.depositType,
             refundType: dto.refundType,
             intentsFundingVersion: dto.intentsFundingVersion,
+            nearSignerPublicKey: dto.nearSignerPublicKey,
             authMethod: dto.authMethod,
             minDeadlineMs: dto.minDeadlineMs,
         };

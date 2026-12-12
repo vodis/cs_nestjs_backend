@@ -13,6 +13,7 @@ export type StoredSwapPreparation = {
     userAddress: string;
     userChainType: 'evm' | 'near' | 'ton' | 'solana' | 'bitcoin';
     executionPayload: Record<string, unknown>;
+    createdAt?: Date;
     expiresAt: Date;
     settlementStatus?: OneClickTerminalStatus | null;
 };

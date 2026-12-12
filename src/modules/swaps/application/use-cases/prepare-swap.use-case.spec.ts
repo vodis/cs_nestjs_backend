@@ -46,6 +46,7 @@ describe('PrepareSwapUseCase', () => {
 
     const executionStore = {
         createPreparation: jest.fn(async (input) => ({ id: 'preparation-1', ...input })),
+        findPreparation: jest.fn(),
     } as unknown as SwapExecutionStorePort;
 
     const actor = { id: 'user-1', privyUserId: 'privy-user', sessionId: 'session-1', passkeyEnabled: false };
@@ -53,7 +54,12 @@ describe('PrepareSwapUseCase', () => {
         isOwnedByUser: jest.fn().mockResolvedValue(true),
     } as jest.Mocked<SwapWalletAuthorizationPort>;
 
-    const funding = { prepare: jest.fn(), nativeMaximum: jest.fn(), prepareIntentsFunding: jest.fn() };
+    const funding = {
+        prepare: jest.fn(),
+        nativeMaximum: jest.fn(),
+        prepareIntentsFunding: jest.fn(),
+        checkIntentsTopUp: jest.fn(),
+    };
     const createUseCase = (providers: QuoteProviderPort[]) =>
         new PrepareSwapUseCase(
             assetRegistry,
@@ -67,6 +73,42 @@ describe('PrepareSwapUseCase', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+    });
+
+    it('reconciles an expired top-up only for its original authenticated user', async () => {
+        jest.mocked(executionStore.findPreparation).mockResolvedValue({
+            id: 'original-preparation',
+            providerId: 'one-click',
+            executionMode: 'intent_sign',
+            userId: actor.id,
+            userAddress: 'alice.near',
+            userChainType: 'near',
+            createdAt: new Date(0),
+            expiresAt: new Date(0),
+            executionPayload: {
+                intentsFunding: {
+                    version: INTENTS_FUNDING_VERSION,
+                    tokenContract: 'wrap.near',
+                    required: '100',
+                    deposit: { amount: '80' },
+                },
+            },
+        });
+        funding.checkIntentsTopUp.mockResolvedValue('CREDITED');
+        const service = createUseCase([]);
+        await expect(service.checkIntentsTopUp('original-preparation', 'other-user', 'tx-hash')).rejects.toThrow(
+            'not found',
+        );
+        expect(funding.checkIntentsTopUp).not.toHaveBeenCalled();
+        await expect(service.checkIntentsTopUp('original-preparation', actor.id, 'tx-hash')).resolves.toBe('CREDITED');
+        expect(funding.checkIntentsTopUp).toHaveBeenCalledWith({
+            account: 'alice.near',
+            tokenContract: 'wrap.near',
+            required: '100',
+            amount: '80',
+            createdAt: new Date(0),
+            transactionHash: 'tx-hash',
+        });
     });
 
     it('rejects an unlinked signer before requesting a quote or storing a preparation', async () => {

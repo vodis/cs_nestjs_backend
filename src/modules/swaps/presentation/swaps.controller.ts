@@ -88,6 +88,7 @@ export class SwapsController {
             data: {
                 maxSlippageBps: this.prepareSwapUseCase.getMaxSlippageBps(),
                 intentsFundingVersion: INTENTS_FUNDING_VERSION,
+                intentsTopUpStatusVersion: INTENTS_FUNDING_VERSION,
             },
         };
     }
@@ -122,6 +123,21 @@ export class SwapsController {
         @CurrentUser() user: AuthenticatedUser,
     ): Promise<{ data: { status: string } }> {
         return { data: await this.getSwapStatusUseCase.execute(preparationId, user) };
+    }
+
+    @Get(':preparationId/intents-top-up')
+    @Header('Cache-Control', 'no-store')
+    @UseGuards(PrivyAuthGuard)
+    @RequirePrivyBearer()
+    @ApiBearerAuth()
+    async checkIntentsTopUp(
+        @Param('preparationId', ParseUUIDPipe) id: string,
+        @CurrentUser() user: AuthenticatedUser,
+        @Query('transactionHash') hash: unknown,
+    ) {
+        if (typeof hash !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(hash))
+            throw new BadRequestException('Invalid NEAR transaction hash.');
+        return { data: { status: await this.prepareSwapUseCase.checkIntentsTopUp(id, user.id, hash) } };
     }
 
     @Post('execute')

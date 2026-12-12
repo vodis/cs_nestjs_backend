@@ -23,6 +23,7 @@ export type SwapQuoteCommand = {
     depositType?: SwapAccountType;
     refundType?: SwapAccountType;
     intentsFundingVersion?: typeof INTENTS_FUNDING_VERSION;
+    nearSignerPublicKey?: string;
     authMethod: SwapAuthMethod;
     minDeadlineMs?: number;
 };

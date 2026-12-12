@@ -86,7 +86,7 @@ describe('wallet funding preparation', () => {
     });
     it('subtracts storage and a gas buffer from native Max and clamps exhausted balances to zero', async () => {
         expect(await adapter.nativeMaximum('near:mainnet', 'alice.near')).toBe(
-            (BigInt(nativeBalance) - 100n * 10000000000000000000n - 100000000n * 150000000000000n).toString(),
+            (BigInt(nativeBalance) - 100n * 10000000000000000000n - 1000000000n * 150000000000000n).toString(),
         );
         nativeBalance = '1';
         expect(await adapter.nativeMaximum('near:mainnet', 'alice.near')).toBe('0');
@@ -307,6 +307,7 @@ describe('NEAR Intents funding leg', () => {
     let adapter: WalletFundingAdapter;
     let views: Record<string, unknown>;
     let nativeBalance: string;
+    let viewBlockHeight: number;
     const intentsCommand: SwapQuoteCommand = {
         ...command,
         originAsset: 'nep141:wrap.near',
@@ -314,6 +315,7 @@ describe('NEAR Intents funding leg', () => {
         destinationAsset: 'nep141:bnb.omdep.near',
         amount: '5000000000000000000000000',
         signerId: 'alice.near',
+        nearSignerPublicKey: `ed25519:${'A'.repeat(43)}`,
         recipient: '0x238157d1f30beb137a82f8ec97d3600297c2f53b',
         depositType: 'INTENTS',
         refundType: 'INTENTS',
@@ -325,11 +327,15 @@ describe('NEAR Intents funding leg', () => {
         decimals: 24,
         blockchain: 'near',
         contractAddress: 'wrap.near',
+        nearTokenContract: 'wrap.near',
+        nativeFundingSourceAssetId: 'near:native',
     };
 
     beforeEach(async () => {
         nativeBalance = '100000000000000000000000000';
+        viewBlockHeight = 200;
         views = {
+            'intents.near.has_public_key': true,
             'intents.near.mt_balance_of': '0',
             'wrap.near.storage_balance_of:intents.near': { total: '1', available: '0' },
             'wrap.near.storage_balance_of:alice.near': null,
@@ -345,6 +351,7 @@ describe('NEAR Intents funding leg', () => {
                 args: { account_id?: string; method_name?: string; request_type?: string; args_base64?: string },
             ) => {
                 if (method === 'gas_price') return { result: { gas_price: '100000000' } };
+                if (method === 'block') return { result: { header: { height: 195 } } };
                 if (method === 'EXPERIMENTAL_protocol_config')
                     return { result: { runtime_config: { storage_amount_per_byte: '10000000000000000000' } } };
                 if (args.request_type === 'view_account')
@@ -354,7 +361,12 @@ describe('NEAR Intents funding leg', () => {
                     args.method_name === 'storage_balance_of'
                         ? `${args.account_id}.storage_balance_of:${callArgs.account_id}`
                         : `${args.account_id}.${args.method_name}`;
-                return { result: { result: [...Buffer.from(JSON.stringify(views[key] ?? null))] } };
+                return {
+                    result: {
+                        result: [...Buffer.from(JSON.stringify(views[key] ?? null))],
+                        block_height: viewBlockHeight,
+                    },
+                };
             },
         );
         const module = await Test.createTestingModule({
@@ -377,6 +389,8 @@ describe('NEAR Intents funding leg', () => {
             executionAssetId: id,
             account: 'alice.near',
             intentsContract: 'intents.near',
+            tokenContract: 'wrap.near',
+            signerPublicKey: intentsCommand.nearSignerPublicKey,
             required: intentsCommand.amount,
             intentsBalance: '6000000000000000000000000',
         });
@@ -435,6 +449,8 @@ describe('NEAR Intents funding leg', () => {
             symbol: 'USDT',
             decimals: 6,
             contractAddress: 'usdt.tether-token.near',
+            nearTokenContract: 'usdt.tether-token.near',
+            nativeFundingSourceAssetId: undefined,
         };
         const funding = await adapter.prepareIntentsFunding(
             {
@@ -466,6 +482,98 @@ describe('NEAR Intents funding leg', () => {
         await expect(
             adapter.prepareIntentsFunding({ ...intentsCommand, authMethod: 'evm' }, wrapAsset),
         ).rejects.toThrow('requires a NEAR wallet');
+    });
+
+    it('requires the active key on the Intents account before reading balance or preparing a top-up', async () => {
+        views['intents.near.has_public_key'] = false;
+        await expect(adapter.prepareIntentsFunding(intentsCommand, wrapAsset)).rejects.toThrow('Register this wallet');
+        expect(rpc.request).toHaveBeenCalledTimes(1);
+        expect(rpc.request).toHaveBeenCalledWith(
+            'near:mainnet',
+            'query',
+            expect.objectContaining({
+                method_name: 'has_public_key',
+                args_base64: Buffer.from(
+                    JSON.stringify({ account_id: 'alice.near', public_key: intentsCommand.nearSignerPublicKey }),
+                ).toString('base64'),
+            }),
+        );
+    });
+
+    it('includes every native attachment and the generated gas reserve at the spendable boundary', async () => {
+        const cost =
+            BigInt(intentsCommand.amount) +
+            1_250_000_000_000_000_000_000n +
+            1n +
+            150_000_000_000_000n * 1_000_000_000n +
+            1_000_000_000_000_000_000_000n;
+        nativeBalance = (cost - 1n).toString();
+        await expect(adapter.prepareIntentsFunding(intentsCommand, wrapAsset)).rejects.toThrow('Insufficient NEAR');
+        nativeBalance = cost.toString();
+        await expect(adapter.prepareIntentsFunding(intentsCommand, wrapAsset)).resolves.toHaveProperty('deposit');
+    });
+
+    it('checks final credit or a settled top-up without requesting another quote', async () => {
+        const input = {
+            account: 'alice.near',
+            tokenContract: 'wrap.near',
+            required: '100',
+            amount: '80',
+            createdAt: new Date(1_000),
+            transactionHash: 'A'.repeat(44),
+        };
+        const transaction = {
+            signer_id: 'alice.near',
+            receiver_id: 'wrap.near',
+            actions: [
+                {
+                    FunctionCall: {
+                        method_name: 'ft_transfer_call',
+                        args: Buffer.from(
+                            JSON.stringify({
+                                receiver_id: 'intents.near',
+                                msg: 'alice.near',
+                                amount: '80',
+                            }),
+                        ).toString('base64'),
+                    },
+                },
+            ],
+        };
+        rpc.request.mockResolvedValueOnce({ result: { final_execution_status: 'EXECUTED', transaction } });
+        await expect(adapter.checkIntentsTopUp(input)).resolves.toBe('PENDING');
+        const replyFinal = (timestamp_nanosec: string) =>
+            rpc.request
+                .mockResolvedValueOnce({
+                    result: {
+                        final_execution_status: 'FINAL',
+                        transaction,
+                        transaction_outcome: { block_hash: 'transaction-block' },
+                        receipts_outcome: [{ block_hash: 'receipt-block' }],
+                    },
+                })
+                .mockResolvedValueOnce({ result: { header: { timestamp_nanosec, height: 190 } } });
+        replyFinal('999999999');
+        await expect(adapter.checkIntentsTopUp(input)).rejects.toThrow('predates');
+        viewBlockHeight = 194;
+        replyFinal('1000000000');
+        await expect(adapter.checkIntentsTopUp(input)).resolves.toBe('PENDING');
+        viewBlockHeight = 200;
+        replyFinal('1000000000');
+        await expect(adapter.checkIntentsTopUp(input)).resolves.toBe('FINAL_WITHOUT_CREDIT');
+        views['intents.near.mt_balance_of'] = '100';
+        replyFinal('1000000000');
+        await expect(adapter.checkIntentsTopUp(input)).resolves.toBe('CREDITED');
+        rpc.request.mockResolvedValueOnce({
+            result: {
+                final_execution_status: 'FINAL',
+                transaction: {
+                    ...transaction,
+                    signer_id: 'other.near',
+                },
+            },
+        });
+        await expect(adapter.checkIntentsTopUp(input)).rejects.toThrow('does not match');
     });
 
     it('fails closed when the Intents balance cannot be read', async () => {

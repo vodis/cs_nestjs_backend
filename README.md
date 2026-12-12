@@ -221,12 +221,17 @@ migration deletes new recovery metadata and must not be part of an app rollback.
   These estimates exclude destination delivery fees and cannot fund a swap. Dry
   previews accept valid basis-point tolerances; executable preparation enforces
   the configured slippage policy.
-- Public `GET /api/v1/swaps/policy` exposes the configured slippage maximum and
-  `intentsFundingVersion: "1.0.0"` when the backend supports public NEAR Intents
-  funding. A NEAR wallet opts in by sending the advertised version in the
-  authenticated prepare request. The response includes any required top-up.
-  Existing public and confidential Intents requests without opt-in keep their
+- Public `GET /api/v1/swaps/policy` advertises `intentsFundingVersion` and
+  `intentsTopUpStatusVersion` for public NEAR Intents funding. The authenticated
+  prepare request opts in with the version and active wallet signing key. The
+  backend verifies that key with `intents.near` before returning a top-up.
+  Existing public and confidential Intents requests without opt-in retain their
   existing funding behavior.
+- Authenticated `GET /api/v1/swaps/:preparationId/intents-top-up` checks the
+  original wallet and asset balance independently of quote availability.
+  The required `transactionHash` must match the top-up, follow preparation,
+  and reach final execution. The status stays pending until a finalized balance
+  read is newer than the transaction and receipt blocks. The check is read-only.
 - Authenticated `POST /api/v1/swaps/spendable` validates native asset, wallet
   ownership and network and returns an estimated Max after gas/storage reserves.
   EVM reserves twice the sampled self-transfer gas cost; NEAR reserves storage

@@ -198,6 +198,7 @@ export class SequelizeSwapExecutionStore implements SwapExecutionStorePort {
             userAddress: row.userAddress,
             userChainType: row.userChainType,
             executionPayload: row.executionPayload,
+            createdAt: row.createdAt,
             expiresAt: row.expiresAt,
             settlementStatus: row.settlementStatus,
         };

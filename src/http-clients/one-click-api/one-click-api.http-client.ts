@@ -109,7 +109,8 @@ export class OneClickApiHttpClient {
                 error.response.status >= 400 &&
                 error.response.status < 500
             ) {
-                throw new BadRequestException(this.withRouteUnavailableCode(error.response.data));
+                const { status, data } = error.response;
+                throw new BadRequestException(status === 400 ? this.withRouteUnavailableCode(data) : data);
             }
             if (isAxiosError(error) && error.response?.status === 400 && rejection === 'submit') {
                 throw new BadRequestException({
@@ -130,7 +131,7 @@ export class OneClickApiHttpClient {
             data &&
             typeof data === 'object' &&
             !Array.isArray(data) &&
-            !('code' in data) &&
+            (!('code' in data) || data.code === null || data.code === undefined || data.code === '') &&
             'message' in data &&
             data.message === ONE_CLICK_ROUTE_UNAVAILABLE_MESSAGE
         ) {

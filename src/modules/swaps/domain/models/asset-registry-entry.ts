@@ -7,5 +7,6 @@ export type AssetRegistryEntry = {
     contractAddress?: string;
     sourceNetwork?: string;
     nativeFundingSourceAssetId?: string;
+    nearTokenContract?: string;
     price?: string | number;
 };

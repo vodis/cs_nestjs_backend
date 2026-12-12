@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsIn, IsISO8601, IsNumber, IsOptional, IsString, Matches, Min } from 'class-validator';
+import { INTENTS_FUNDING_VERSION } from '../../domain/models/swap-quote-request';
 
 const deadlineExample = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
@@ -76,6 +77,19 @@ export class PrepareSwapRequestDto {
     @IsOptional()
     @IsIn(['ORIGIN_CHAIN', 'INTENTS', 'CONFIDENTIAL_INTENTS'])
     refundType?: 'ORIGIN_CHAIN' | 'INTENTS' | 'CONFIDENTIAL_INTENTS';
+
+    @ApiPropertyOptional({
+        enum: [INTENTS_FUNDING_VERSION],
+        description: 'Opt in to public NEAR Intents wallet funding',
+    })
+    @IsOptional()
+    @IsIn([INTENTS_FUNDING_VERSION])
+    intentsFundingVersion?: typeof INTENTS_FUNDING_VERSION;
+
+    @ApiPropertyOptional({ description: 'Active NEAR wallet signing key for public Intents funding' })
+    @IsOptional()
+    @Matches(/^ed25519:[1-9A-HJ-NP-Za-km-z]{32,44}$/)
+    nearSignerPublicKey?: string;
 
     @ApiProperty({ example: 'evm' })
     @IsIn(['evm', 'near', 'ton', 'solana', 'bitcoin'])

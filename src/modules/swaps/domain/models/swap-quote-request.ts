@@ -4,6 +4,8 @@ export type SwapType = 'EXACT_INPUT' | 'EXACT_OUTPUT';
 
 export type SwapAccountType = 'ORIGIN_CHAIN' | 'INTENTS' | 'CONFIDENTIAL_INTENTS';
 
+export const INTENTS_FUNDING_VERSION = '1.0.0';
+
 export type SwapQuoteCommand = {
     providerId?: 'one-click' | 'solver-relay';
     sourceAssetId?: string;
@@ -20,6 +22,8 @@ export type SwapQuoteCommand = {
     recipientType: 'DESTINATION_CHAIN' | 'INTENTS' | 'CONFIDENTIAL_INTENTS';
     depositType?: SwapAccountType;
     refundType?: SwapAccountType;
+    intentsFundingVersion?: typeof INTENTS_FUNDING_VERSION;
+    nearSignerPublicKey?: string;
     authMethod: SwapAuthMethod;
     minDeadlineMs?: number;
 };

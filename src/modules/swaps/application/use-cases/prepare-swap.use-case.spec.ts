@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { PrepareSwapUseCase } from './prepare-swap.use-case';
 import { AssetRegistryPort } from '../ports/asset-registry.port';
 import { QuoteProviderPort } from '../ports/quote-provider.port';
-import { SwapQuoteCommand } from '../../domain/models/swap-quote-request';
+import { INTENTS_FUNDING_VERSION, SwapQuoteCommand } from '../../domain/models/swap-quote-request';
 import { SwapValidationError } from '../../domain/errors/swap-validation.error';
 import { ProductEventsService } from '../../../../api/product-events/product-events.service';
 import { SwapExecutionStorePort } from '../ports/swap-execution-store.port';
@@ -46,6 +46,7 @@ describe('PrepareSwapUseCase', () => {
 
     const executionStore = {
         createPreparation: jest.fn(async (input) => ({ id: 'preparation-1', ...input })),
+        findPreparation: jest.fn(),
     } as unknown as SwapExecutionStorePort;
 
     const actor = { id: 'user-1', privyUserId: 'privy-user', sessionId: 'session-1', passkeyEnabled: false };
@@ -53,7 +54,12 @@ describe('PrepareSwapUseCase', () => {
         isOwnedByUser: jest.fn().mockResolvedValue(true),
     } as jest.Mocked<SwapWalletAuthorizationPort>;
 
-    const funding = { prepare: jest.fn(), nativeMaximum: jest.fn() };
+    const funding = {
+        prepare: jest.fn(),
+        nativeMaximum: jest.fn(),
+        prepareIntentsFunding: jest.fn(),
+        checkIntentsTopUp: jest.fn(),
+    };
     const createUseCase = (providers: QuoteProviderPort[]) =>
         new PrepareSwapUseCase(
             assetRegistry,
@@ -67,6 +73,42 @@ describe('PrepareSwapUseCase', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+    });
+
+    it('reconciles an expired top-up only for its original authenticated user', async () => {
+        jest.mocked(executionStore.findPreparation).mockResolvedValue({
+            id: 'original-preparation',
+            providerId: 'one-click',
+            executionMode: 'intent_sign',
+            userId: actor.id,
+            userAddress: 'alice.near',
+            userChainType: 'near',
+            createdAt: new Date(0),
+            expiresAt: new Date(0),
+            executionPayload: {
+                intentsFunding: {
+                    version: INTENTS_FUNDING_VERSION,
+                    tokenContract: 'wrap.near',
+                    required: '100',
+                    deposit: { amount: '80' },
+                },
+            },
+        });
+        funding.checkIntentsTopUp.mockResolvedValue('CREDITED');
+        const service = createUseCase([]);
+        await expect(service.checkIntentsTopUp('original-preparation', 'other-user', 'tx-hash')).rejects.toThrow(
+            'not found',
+        );
+        expect(funding.checkIntentsTopUp).not.toHaveBeenCalled();
+        await expect(service.checkIntentsTopUp('original-preparation', actor.id, 'tx-hash')).resolves.toBe('CREDITED');
+        expect(funding.checkIntentsTopUp).toHaveBeenCalledWith({
+            account: 'alice.near',
+            tokenContract: 'wrap.near',
+            required: '100',
+            amount: '80',
+            createdAt: new Date(0),
+            transactionHash: 'tx-hash',
+        });
     });
 
     it('rejects an unlinked signer before requesting a quote or storing a preparation', async () => {
@@ -145,6 +187,88 @@ describe('PrepareSwapUseCase', () => {
         });
         expect(result.signatureStandard).toBe('erc191');
         expect(result.executionPackage.payload.preparationId).toBe('preparation-1');
+    });
+
+    const fundingModes = [
+        ['INTENTS', INTENTS_FUNDING_VERSION, true],
+        ['INTENTS', undefined, false],
+        ['CONFIDENTIAL_INTENTS', INTENTS_FUNDING_VERSION, false],
+    ] as const;
+
+    it.each(fundingModes)('scopes %s top-up with version %s', async (mode, version, fundsWallet) => {
+        const nearCommand: SwapQuoteCommand = {
+            ...command,
+            originAsset: 'nep141:wrap.near',
+            sourceAssetId: 'near:native',
+            destinationAsset: 'nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near',
+            amount: '1000000000000000000000000',
+            signerId: 'alice.near',
+            recipient: 'alice.near',
+            network: 'near:mainnet',
+            authMethod: 'near',
+            depositType: mode,
+            refundType: mode,
+            intentsFundingVersion: version,
+        };
+        const intentsFunding = { version: '1.0.0', required: '1000000000000000000000000', intentsBalance: '0' };
+        funding.prepareIntentsFunding.mockResolvedValue(intentsFunding);
+        const provider: QuoteProviderPort = {
+            providerId: 'one-click',
+            supportsExternalRecipient: true,
+            requestQuotes: jest.fn().mockResolvedValue([
+                {
+                    providerId: 'one-click',
+                    executionMode: 'intent_sign',
+                    quoteHashes: [],
+                    originAsset: nearCommand.originAsset,
+                    destinationAsset: nearCommand.destinationAsset,
+                    amountIn: '1000000000000000000000000',
+                    amountOut: '2500000',
+                    expirationTime: nearCommand.deadline,
+                    executionPackage: {
+                        providerId: 'one-click',
+                        mode: 'intent_sign',
+                        protocol: 'near-intents',
+                        requiredAction: 'sign',
+                        payload: { intent: { intent: 'swap_transfer' }, depositAddress: 'deposit.near' },
+                    },
+                },
+            ]),
+        };
+
+        const result = await createUseCase([provider]).execute(nearCommand, actor);
+
+        if (fundsWallet) {
+            expect(funding.prepareIntentsFunding).toHaveBeenCalledWith(
+                expect.objectContaining({ amount: '1000000000000000000000000', signerId: 'alice.near' }),
+                expect.objectContaining({ assetId: 'nep141:wrap.near', blockchain: 'near' }),
+            );
+            expect(result.executionPackage.payload.intentsFunding).toEqual(intentsFunding);
+        } else {
+            expect(funding.prepareIntentsFunding).not.toHaveBeenCalled();
+            expect(result.executionPackage.payload).not.toHaveProperty('intentsFunding');
+        }
+        expect(funding.prepare).not.toHaveBeenCalled();
+    });
+
+    it('does not read Intents funding for EVM-signed intent swaps', async () => {
+        const provider: QuoteProviderPort = {
+            providerId: 'solver-relay',
+            requestQuotes: jest.fn().mockResolvedValue([
+                {
+                    providerId: 'solver-relay',
+                    executionMode: 'intent_sign',
+                    quoteHashes: ['0xquote-hash'],
+                    originAsset: command.originAsset,
+                    destinationAsset: command.destinationAsset,
+                    amountIn: '1000000',
+                    amountOut: '2500000000000000000000000',
+                    expirationTime: command.deadline,
+                },
+            ]),
+        };
+        await createUseCase([provider]).execute({ ...command, sourceAssetId: command.originAsset }, actor);
+        expect(funding.prepareIntentsFunding).not.toHaveBeenCalled();
     });
 
     it('funds exact-output swaps with quoted source atomics, never destination atomics', async () => {

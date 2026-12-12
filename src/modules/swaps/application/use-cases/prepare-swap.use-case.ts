@@ -1,17 +1,18 @@
 import { SwapValidationError } from '../../domain/errors/swap-validation.error';
-import { WALLET_FUNDING, WalletFundingPort } from '../ports/wallet-funding.port';
+import { IntentsTopUpStatus, WALLET_FUNDING, WalletFundingPort } from '../ports/wallet-funding.port';
 import {
     BadGatewayException,
     BadRequestException,
     ForbiddenException,
     Inject,
     Injectable,
+    NotFoundException,
     ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ProductEventsService } from '../../../../api/product-events/product-events.service';
 import { ApprovedPreparePackage } from '../../domain/models/approved-prepare-package';
-import { SwapQuoteCommand } from '../../domain/models/swap-quote-request';
+import { INTENTS_FUNDING_VERSION, SwapQuoteCommand } from '../../domain/models/swap-quote-request';
 import { SwapRequestValidationService } from '../../domain/services/swap-request-validation.service';
 import { ASSET_REGISTRY_PORT, AssetRegistryPort } from '../ports/asset-registry.port';
 import { QUOTE_PROVIDERS, QuoteProviderPort } from '../ports/quote-provider.port';
@@ -115,6 +116,20 @@ export class PrepareSwapUseCase {
             if (funding.expiresAt && Date.parse(funding.expiresAt) < Date.parse(packageResult.quoteExpiration))
                 packageResult.quoteExpiration = funding.expiresAt;
         }
+        if (
+            packageResult.executionPackage.mode === 'intent_sign' &&
+            command.depositType === 'INTENTS' &&
+            command.intentsFundingVersion === INTENTS_FUNDING_VERSION &&
+            command.authMethod === 'near' &&
+            command.sourceAssetId &&
+            originAsset!.blockchain === 'near'
+        ) {
+            // NEAR-chain origins are quoted from the Intents balance; tell the wallet how much it must deposit first.
+            packageResult.executionPackage.payload.intentsFunding = await this.funding.prepareIntentsFunding(
+                { ...command, amount: bestQuote.amountIn },
+                originAsset!,
+            );
+        }
         const expiresAt = new Date(packageResult.quoteExpiration);
         if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
             throw new BadGatewayException({
@@ -200,6 +215,38 @@ export class PrepareSwapUseCase {
     getMaxSlippageBps(): number {
         const configured = Number(this.configService.get('SWAP_MAX_SLIPPAGE_BPS') || 1000);
         return Number.isFinite(configured) && configured > 0 ? configured : 1000;
+    }
+
+    async checkIntentsTopUp(id: string, userId: string, transactionHash: string): Promise<IntentsTopUpStatus> {
+        const preparation = await this.executionStore.findPreparation(id);
+        if (preparation?.userId !== userId || preparation.userChainType !== 'near' || !preparation.createdAt)
+            throw new NotFoundException('NEAR Intents top-up not found.');
+        const funding = preparation.executionPayload.intentsFunding;
+        if (
+            !funding ||
+            typeof funding !== 'object' ||
+            !('version' in funding) ||
+            funding.version !== INTENTS_FUNDING_VERSION ||
+            !('tokenContract' in funding) ||
+            typeof funding.tokenContract !== 'string' ||
+            !('required' in funding) ||
+            typeof funding.required !== 'string' ||
+            !/^[1-9]\d*$/.test(funding.required) ||
+            !('deposit' in funding) ||
+            !funding.deposit ||
+            typeof funding.deposit !== 'object' ||
+            !('amount' in funding.deposit) ||
+            typeof funding.deposit.amount !== 'string'
+        )
+            throw new NotFoundException('NEAR Intents top-up not found.');
+        return this.funding.checkIntentsTopUp({
+            account: preparation.userAddress,
+            tokenContract: funding.tokenContract,
+            required: funding.required,
+            amount: funding.deposit.amount,
+            createdAt: preparation.createdAt,
+            transactionHash,
+        });
     }
 
     private swapMetadata(command: SwapQuoteCommand): Record<string, unknown> {

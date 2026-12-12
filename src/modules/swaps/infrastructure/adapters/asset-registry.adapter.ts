@@ -15,6 +15,10 @@ export class AssetRegistryAdapter implements AssetRegistryPort {
             return undefined;
         }
 
+        const nearTokenContract =
+            asset.blockchain === 'near'
+                ? /^(?:1cs_v1:near:)?nep141:([a-z0-9._-]{2,64})$/.exec(asset.defuseAssetId)?.[1]
+                : undefined;
         return {
             assetId: asset.assetId,
             defuseAssetId: asset.defuseAssetId,
@@ -25,6 +29,9 @@ export class AssetRegistryAdapter implements AssetRegistryPort {
             contractAddress: asset.contractAddress,
             sourceNetwork: asset.sourceNetwork,
             nativeFundingSourceAssetId: nativeFundingSourceAssetId(asset.blockchain, asset.defuseAssetId),
+            ...(nearTokenContract && (!asset.contractAddress || asset.contractAddress === nearTokenContract)
+                ? { nearTokenContract }
+                : {}),
         };
     }
 }

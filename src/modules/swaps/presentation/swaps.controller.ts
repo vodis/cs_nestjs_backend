@@ -8,6 +8,7 @@ import {
     Body,
     Controller,
     Get,
+    Header,
     Headers,
     Param,
     ParseUUIDPipe,
@@ -22,6 +23,7 @@ import { ExecuteSwapUseCase } from '../application/use-cases/execute-swap.use-ca
 import { PrepareSwapUseCase } from '../application/use-cases/prepare-swap.use-case';
 import { GetSwapStatusUseCase } from '../application/use-cases/get-swap-status.use-case';
 import { SwapValidationError } from '../domain/errors/swap-validation.error';
+import { INTENTS_FUNDING_VERSION } from '../domain/models/swap-quote-request';
 import { ExecuteSwapRequestDto } from './dto/execute-swap-request.dto';
 import { ExecuteSwapResponseDto } from './dto/execute-swap-response.dto';
 import { PrepareSwapRequestDto } from './dto/prepare-swap-request.dto';
@@ -80,8 +82,15 @@ export class SwapsController {
     }
 
     @Get('policy')
+    @Header('Cache-Control', 'no-store')
     getPolicy() {
-        return { data: { maxSlippageBps: this.prepareSwapUseCase.getMaxSlippageBps() } };
+        return {
+            data: {
+                maxSlippageBps: this.prepareSwapUseCase.getMaxSlippageBps(),
+                intentsFundingVersion: INTENTS_FUNDING_VERSION,
+                intentsTopUpStatusVersion: INTENTS_FUNDING_VERSION,
+            },
+        };
     }
 
     @Get('history')
@@ -114,6 +123,21 @@ export class SwapsController {
         @CurrentUser() user: AuthenticatedUser,
     ): Promise<{ data: { status: string } }> {
         return { data: await this.getSwapStatusUseCase.execute(preparationId, user) };
+    }
+
+    @Get(':preparationId/intents-top-up')
+    @Header('Cache-Control', 'no-store')
+    @UseGuards(PrivyAuthGuard)
+    @RequirePrivyBearer()
+    @ApiBearerAuth()
+    async checkIntentsTopUp(
+        @Param('preparationId', ParseUUIDPipe) id: string,
+        @CurrentUser() user: AuthenticatedUser,
+        @Query('transactionHash') hash: unknown,
+    ) {
+        if (typeof hash !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(hash))
+            throw new BadRequestException('Invalid NEAR transaction hash.');
+        return { data: { status: await this.prepareSwapUseCase.checkIntentsTopUp(id, user.id, hash) } };
     }
 
     @Post('execute')

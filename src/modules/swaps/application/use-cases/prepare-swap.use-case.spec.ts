@@ -57,6 +57,7 @@ describe('PrepareSwapUseCase', () => {
     const funding = {
         prepare: jest.fn(),
         nativeMaximum: jest.fn(),
+        hasIntentsSigningKey: jest.fn(),
         prepareIntentsFunding: jest.fn(),
         checkIntentsTopUp: jest.fn(),
     };
@@ -73,6 +74,21 @@ describe('PrepareSwapUseCase', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+    });
+
+    it('checks eligibility only after authorizing the active NEAR wallet', async () => {
+        const service = createUseCase([]);
+        const key = `ed25519:${'A'.repeat(43)}`;
+        walletAuthorization.isOwnedByUser.mockResolvedValueOnce(false);
+        await expect(service.checkIntentsFundingEligibility(actor.id, 'alice.near', key)).rejects.toThrow(
+            'requires an active wallet',
+        );
+        expect(walletAuthorization.isOwnedByUser).toHaveBeenCalledWith(actor.id, 'alice.near', 'near');
+        expect(funding.hasIntentsSigningKey).not.toHaveBeenCalled();
+
+        funding.hasIntentsSigningKey.mockResolvedValueOnce(false);
+        await expect(service.checkIntentsFundingEligibility(actor.id, 'alice.near', key)).resolves.toBe(false);
+        expect(funding.hasIntentsSigningKey).toHaveBeenCalledWith('alice.near', key);
     });
 
     it('reconciles an expired top-up only for its original authenticated user', async () => {

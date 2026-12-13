@@ -217,6 +217,21 @@ export class PrepareSwapUseCase {
         return Number.isFinite(configured) && configured > 0 ? configured : 1000;
     }
 
+    async checkIntentsFundingEligibility(
+        userId: string,
+        account: string,
+        nearSignerPublicKey: string,
+    ): Promise<boolean> {
+        if (!(await this.walletAuthorization.isOwnedByUser(userId, account, 'near'))) {
+            throw new ForbiddenException({
+                code: 'SWAP_WALLET_NOT_AUTHORIZED',
+                message: 'Intents funding eligibility requires an active wallet owned by the authenticated user',
+            });
+        }
+
+        return this.funding.hasIntentsSigningKey(account, nearSignerPublicKey);
+    }
+
     async checkIntentsTopUp(id: string, userId: string, transactionHash: string): Promise<IntentsTopUpStatus> {
         const preparation = await this.executionStore.findPreparation(id);
         if (preparation?.userId !== userId || preparation.userChainType !== 'near' || !preparation.createdAt)

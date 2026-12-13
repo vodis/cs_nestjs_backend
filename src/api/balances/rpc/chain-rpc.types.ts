@@ -60,3 +60,9 @@ export class ChainRpcRequestError extends Error {
         super(message);
     }
 }
+
+export class NearTransactionUnknownError extends ChainRpcRequestError {
+    constructor() {
+        super('NEAR RPC has not observed the transaction', false);
+    }
+}

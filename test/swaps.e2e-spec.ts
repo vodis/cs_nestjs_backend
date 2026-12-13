@@ -1,4 +1,5 @@
 import { SwapHistoryPort } from '../src/modules/swaps/application/ports/swap-history.port';
+import { WALLET_FUNDING, WalletFundingPort } from '../src/modules/swaps/application/ports/wallet-funding.port';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
     ExecutionContext,
@@ -45,6 +46,7 @@ type CreateSwapsAppOptions = {
     authenticated?: boolean;
     useRealAuthGuard?: boolean;
     walletOwned?: boolean;
+    hasIntentsSigningKey?: WalletFundingPort['hasIntentsSigningKey'];
     preparations?: StoredSwapPreparation[];
     history?: SwapHistoryPort;
 };
@@ -226,6 +228,11 @@ async function createSwapsApp(options: CreateSwapsAppOptions = {}): Promise<INes
         .useValue(executionStore)
         .overrideProvider(SWAP_WALLET_AUTHORIZATION)
         .useValue(walletAuthorization);
+    if (options.hasIntentsSigningKey) {
+        moduleBuilder = moduleBuilder
+            .overrideProvider(WALLET_FUNDING)
+            .useValue({ hasIntentsSigningKey: options.hasIntentsSigningKey });
+    }
     if (!options.useRealAuthGuard) {
         moduleBuilder = moduleBuilder.overrideGuard(PrivyAuthGuard).useValue(authGuard);
     }
@@ -241,6 +248,32 @@ async function createSwapsApp(options: CreateSwapsAppOptions = {}): Promise<INes
 }
 
 describe('Swaps (e2e)', () => {
+    it('validates bearer and input before reading Intents funding eligibility', async () => {
+        const hasIntentsSigningKey = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        const app = await createSwapsApp({ useRealAuthGuard: true, hasIntentsSigningKey });
+        const route = '/api/v1/swaps/intents-funding-eligibility';
+        const payload = { account: NEAR_SIGNER, nearSignerPublicKey: `ed25519:${'A'.repeat(43)}` };
+        try {
+            await request(app.getHttpServer()).post(route).send(payload).expect(401);
+            await request(app.getHttpServer())
+                .post(route)
+                .set('Authorization', 'Bearer valid-token')
+                .send({ ...payload, nearSignerPublicKey: 'invalid' })
+                .expect(400);
+            expect(hasIntentsSigningKey).not.toHaveBeenCalled();
+            for (const eligible of [false, true]) {
+                await request(app.getHttpServer())
+                    .post(route)
+                    .set('Authorization', 'Bearer valid-token')
+                    .send(payload)
+                    .expect(200, { data: { eligible } });
+            }
+            expect(hasIntentsSigningKey).toHaveBeenCalledWith(payload.account, payload.nearSignerPublicKey);
+        } finally {
+            await app.close();
+        }
+    });
+
     describe('History and native Max HTTP boundaries', () => {
         let app: INestApplication;
         afterEach(async () => app?.close());

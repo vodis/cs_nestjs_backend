@@ -1,6 +1,7 @@
 import { SwapAttemptDto } from './dto/swap-attempt.dto';
 import { GetSpendableSwapUseCase } from '../application/use-cases/get-spendable-swap.use-case';
 import { SpendableSwapDto } from './dto/spendable-swap.dto';
+import { IntentsFundingEligibilityDto } from './dto/intents-funding-eligibility.dto';
 import { ListSwapHistoryUseCase, RecordSwapAttemptUseCase } from '../application/use-cases/swap-history.use-cases';
 import {
     Query,
@@ -10,6 +11,7 @@ import {
     Get,
     Header,
     Headers,
+    HttpCode,
     Param,
     ParseUUIDPipe,
     Post,
@@ -91,6 +93,24 @@ export class SwapsController {
                 intentsTopUpStatusVersion: INTENTS_FUNDING_VERSION,
             },
         };
+    }
+
+    @Post('intents-funding-eligibility')
+    @HttpCode(200)
+    @Header('Cache-Control', 'no-store')
+    @UseGuards(PrivyAuthGuard)
+    @RequirePrivyBearer()
+    @ApiBearerAuth()
+    async checkIntentsFundingEligibility(
+        @Body() input: IntentsFundingEligibilityDto,
+        @CurrentUser() user: AuthenticatedUser,
+    ) {
+        const eligible = await this.prepareSwapUseCase.checkIntentsFundingEligibility(
+            user.id,
+            input.account,
+            input.nearSignerPublicKey,
+        );
+        return { data: { eligible } };
     }
 
     @Get('history')

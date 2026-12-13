@@ -5,6 +5,7 @@ import { OneClickApiHttpClient } from '../../../../http-clients/one-click-api/on
 import { AssetRegistryAdapter } from './asset-registry.adapter';
 import { WalletFundingAdapter } from './wallet-funding.adapter';
 import { ChainRpcService } from '../../../../api/balances/rpc/chain-rpc.service';
+import { NearTransactionUnknownError } from '../../../../api/balances/rpc/chain-rpc.types';
 import { TonCenterService } from '../../../../api/balances/ton/ton-center.service';
 import type { SwapQuoteCommand } from '../../domain/models/swap-quote-request';
 import type { SwapExecutionPackage } from '../../domain/models/swap-quote';
@@ -511,6 +512,24 @@ describe('NEAR Intents funding leg', () => {
         await expect(adapter.prepareIntentsFunding(intentsCommand, wrapAsset)).rejects.toThrow('Insufficient NEAR');
         nativeBalance = cost.toString();
         await expect(adapter.prepareIntentsFunding(intentsCommand, wrapAsset)).resolves.toHaveProperty('deposit');
+    });
+
+    it('keeps an unobserved top-up pending and propagates other RPC failures', async () => {
+        const input = {
+            account: 'alice.near',
+            tokenContract: 'wrap.near',
+            required: '100',
+            amount: '80',
+            createdAt: new Date(1_000),
+            transactionHash: 'A'.repeat(44),
+        };
+        rpc.request.mockRejectedValueOnce(new NearTransactionUnknownError());
+        await expect(adapter.checkIntentsTopUp(input)).resolves.toBe('PENDING');
+        expect(rpc.request).toHaveBeenCalledTimes(1);
+
+        rpc.request.mockRejectedValueOnce(new Error('RPC provider rejected the request'));
+        await expect(adapter.checkIntentsTopUp(input)).rejects.toThrow('RPC provider rejected the request');
+        expect(rpc.request).toHaveBeenCalledTimes(2);
     });
 
     it('checks final credit or a settled top-up without requesting another quote', async () => {

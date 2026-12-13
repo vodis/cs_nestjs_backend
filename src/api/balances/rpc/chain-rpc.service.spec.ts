@@ -1,6 +1,7 @@
 import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
 import { ChainRpcService } from './chain-rpc.service';
+import { NearTransactionUnknownError } from './chain-rpc.types';
 
 const endpointConfig = JSON.stringify({
     'near:mainnet': [
@@ -17,6 +18,49 @@ function createService(values: Record<string, unknown> = {}) {
 }
 
 describe('ChainRpcService', () => {
+    it('reports the structured NEAR unknown transaction without penalizing the endpoint', async () => {
+        const { service, post } = createService({ RPC_FAILURE_THRESHOLD: 1 });
+        post.mockResolvedValueOnce({ data: { result: { chain_id: 'mainnet' } } });
+        post.mockResolvedValueOnce({
+            data: {
+                error: {
+                    code: -32000,
+                    message: 'Server error',
+                    name: 'HANDLER_ERROR',
+                    cause: { name: 'UNKNOWN_TRANSACTION' },
+                },
+            },
+        });
+        post.mockResolvedValueOnce({ data: { result: { final_execution_status: 'FINAL' } } });
+
+        const params = { wait_until: 'NONE' };
+        await expect(service.request('near:mainnet', 'tx', params)).rejects.toBeInstanceOf(NearTransactionUnknownError);
+        await expect(service.request('near:mainnet', 'tx', params)).resolves.toEqual({
+            result: { final_execution_status: 'FINAL' },
+            providerAlias: 'near-primary',
+        });
+        expect(post).toHaveBeenCalledTimes(3);
+    });
+
+    it('preserves other NEAR transaction lookup failures', async () => {
+        const { service, post } = createService();
+        post.mockResolvedValueOnce({ data: { result: { chain_id: 'mainnet' } } });
+        post.mockResolvedValueOnce({
+            data: {
+                error: {
+                    code: -32000,
+                    message: 'UNKNOWN_TRANSACTION',
+                    name: 'HANDLER_ERROR',
+                    cause: { name: 'DOES_NOT_TRACK_SHARD' },
+                },
+            },
+        });
+
+        const result = service.request('near:mainnet', 'tx', { wait_until: 'NONE' });
+        await expect(result).rejects.toThrow('RPC provider rejected the request');
+        await expect(result).rejects.not.toBeInstanceOf(NearTransactionUnknownError);
+    });
+
     it('only probes JSON-RPC networks in a mixed centralized map at startup', async () => {
         const { service, post } = createService({
             NODE_ENV: 'production',

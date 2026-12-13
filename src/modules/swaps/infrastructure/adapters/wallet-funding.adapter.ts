@@ -6,6 +6,7 @@ import { Interface } from 'ethers';
 import { BadRequestException, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { Address } from '@ton/core';
 import { ChainRpcService } from '../../../../api/balances/rpc/chain-rpc.service';
+import { NearTransactionUnknownError } from '../../../../api/balances/rpc/chain-rpc.types';
 import { TonCenterService } from '../../../../api/balances/ton/ton-center.service';
 import {
     NEAR_INTENTS_CONTRACT,
@@ -16,7 +17,11 @@ import {
     type WalletFundingPort,
 } from '../../application/ports/wallet-funding.port';
 import type { AssetRegistryEntry } from '../../domain/models/asset-registry-entry';
-import { INTENTS_FUNDING_VERSION, type SwapQuoteCommand } from '../../domain/models/swap-quote-request';
+import {
+    INTENTS_FUNDING_VERSION,
+    NEAR_INTENTS_SIGNING_KEY_PATTERN,
+    type SwapQuoteCommand,
+} from '../../domain/models/swap-quote-request';
 import type { SwapExecutionPackage } from '../../domain/models/swap-quote';
 import { SwapAddressValidationService } from '../../domain/services/swap-address-validation.service';
 
@@ -160,6 +165,14 @@ export class WalletFundingAdapter implements WalletFundingPort {
         return funding;
     }
 
+    async hasIntentsSigningKey(account: string, publicKey: string): Promise<boolean> {
+        const registered = await this.nearView(NEAR_INTENTS_CONTRACT, 'has_public_key', {
+            account_id: account,
+            public_key: publicKey,
+        });
+        return registered === true;
+    }
+
     /** Reads the signer's NEAR Intents balance and, when short, builds the deposit leg for the gap. */
     async prepareIntentsFunding(command: SwapQuoteCommand, asset: AssetRegistryEntry): Promise<IntentsFunding> {
         if (command.authMethod !== 'near' || asset.blockchain !== 'near' || command.network !== 'near:mainnet')
@@ -175,17 +188,12 @@ export class WalletFundingAdapter implements WalletFundingPort {
         if (!/^[1-9]\d*$/.test(command.amount)) throw new BadRequestException('Invalid funding amount');
 
         const signerPublicKey = command.nearSignerPublicKey;
-        if (!signerPublicKey || !/^ed25519:[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(signerPublicKey))
+        if (!signerPublicKey || !NEAR_INTENTS_SIGNING_KEY_PATTERN.test(signerPublicKey))
             throw new BadRequestException({
                 code: 'INTENTS_SIGNING_KEY_REQUIRED',
                 message: 'Reconnect a NEAR wallet that exposes its signing key before funding a swap.',
             });
-        if (
-            (await this.nearView(NEAR_INTENTS_CONTRACT, 'has_public_key', {
-                account_id: command.signerId,
-                public_key: signerPublicKey,
-            })) !== true
-        ) {
+        if (!(await this.hasIntentsSigningKey(command.signerId, signerPublicKey))) {
             throw new BadRequestException({
                 code: 'INTENTS_SIGNING_KEY_UNREGISTERED',
                 message: 'Register this wallet signing key with NEAR Intents before funding a swap.',
@@ -261,20 +269,27 @@ export class WalletFundingAdapter implements WalletFundingPort {
         createdAt: Date;
         transactionHash: string;
     }): Promise<IntentsTopUpStatus> {
-        const { result } = await this.rpc.request<{
-            final_execution_status?: string;
-            transaction_outcome?: { block_hash: string };
-            receipts_outcome?: { block_hash: string }[];
-            transaction?: {
-                signer_id: string;
-                receiver_id: string;
-                actions: { FunctionCall?: { method_name: string; args: string } }[];
-            };
-        }>('near:mainnet', 'tx', {
-            tx_hash: input.transactionHash,
-            sender_account_id: input.account,
-            wait_until: 'NONE',
-        });
+        const reply = await this.rpc
+            .request<{
+                final_execution_status?: string;
+                transaction_outcome?: { block_hash: string };
+                receipts_outcome?: { block_hash: string }[];
+                transaction?: {
+                    signer_id: string;
+                    receiver_id: string;
+                    actions: { FunctionCall?: { method_name: string; args: string } }[];
+                };
+            }>('near:mainnet', 'tx', {
+                tx_hash: input.transactionHash,
+                sender_account_id: input.account,
+                wait_until: 'NONE',
+            })
+            .catch((error: unknown) => {
+                if (error instanceof NearTransactionUnknownError) return undefined;
+                throw error;
+            });
+        if (!reply) return 'PENDING';
+        const { result } = reply;
         if (result.final_execution_status !== 'FINAL') return 'PENDING';
         const tx = result.transaction;
         const call = tx?.actions?.at(-1)?.FunctionCall;

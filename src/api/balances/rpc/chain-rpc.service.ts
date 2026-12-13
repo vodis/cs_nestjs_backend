@@ -11,6 +11,7 @@ import {
     ChainRpcRequestError,
     ChainRpcResult,
     JsonRpcEnvelope,
+    NearTransactionUnknownError,
     RpcUnavailableException,
 } from './chain-rpc.types';
 
@@ -81,6 +82,18 @@ export class ChainRpcService implements OnModuleInit {
                 return { result, providerAlias: endpoint.alias };
             } catch (error) {
                 const rpcError = this.toRpcError(error);
+                if (
+                    network.startsWith('near:') &&
+                    method === 'tx' &&
+                    params &&
+                    typeof params === 'object' &&
+                    'wait_until' in params &&
+                    params.wait_until === 'NONE' &&
+                    this.isUnknownNearTransaction(rpcError.providerError)
+                ) {
+                    if (state.openUntil <= Date.now()) state.failures = 0;
+                    throw new NearTransactionUnknownError();
+                }
                 lastError = rpcError;
                 // Provider evidence belongs only in internal batch items, never thrown public errors.
                 if (!rpcError.retryable) throw new ChainRpcRequestError(rpcError.message, false);
@@ -389,6 +402,12 @@ export class ChainRpcService implements OnModuleInit {
 
     private isRetryableProviderError(code: number | undefined, message: string): boolean {
         return code === -32005 || /temporar|timeout|unavailable/i.test(message);
+    }
+
+    private isUnknownNearTransaction(error: unknown): boolean {
+        if (!error || typeof error !== 'object' || !('name' in error) || error.name !== 'HANDLER_ERROR') return false;
+        const cause = 'cause' in error ? error.cause : undefined;
+        return Boolean(cause && typeof cause === 'object' && 'name' in cause && cause.name === 'UNKNOWN_TRANSACTION');
     }
 
     private positiveNumber(name: string, fallback: number): number {

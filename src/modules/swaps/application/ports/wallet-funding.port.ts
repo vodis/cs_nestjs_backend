@@ -71,6 +71,7 @@ export interface WalletFundingPort {
         asset: AssetRegistryEntry,
         execution: SwapExecutionPackage,
     ): Promise<WalletFunding>;
+    hasIntentsSigningKey(account: string, publicKey: string): Promise<boolean>;
     prepareIntentsFunding(command: SwapQuoteCommand, asset: AssetRegistryEntry): Promise<IntentsFunding>;
     checkIntentsTopUp(input: {
         account: string;

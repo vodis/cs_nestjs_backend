@@ -222,16 +222,21 @@ migration deletes new recovery metadata and must not be part of an app rollback.
   previews accept valid basis-point tolerances; executable preparation enforces
   the configured slippage policy.
 - Public `GET /api/v1/swaps/policy` advertises `intentsFundingVersion` and
-  `intentsTopUpStatusVersion` for public NEAR Intents funding. The authenticated
-  prepare request opts in with the version and active wallet signing key. The
-  backend verifies that key with `intents.near` before returning a top-up.
+  `intentsTopUpStatusVersion` for public NEAR Intents funding. Authenticated
+  `POST /api/v1/swaps/intents-funding-eligibility` checks `account` and
+  `nearSignerPublicKey` against the active wallet link and `intents.near`. It
+  returns `{ "data": { "eligible": boolean } }`. Wallets that are ineligible
+  can use origin-chain funding. The authenticated prepare request opts in with
+  the version and signing key, and the backend rechecks registration before
+  returning a top-up.
   Existing public and confidential Intents requests without opt-in retain their
   existing funding behavior.
 - Authenticated `GET /api/v1/swaps/:preparationId/intents-top-up` checks the
   original wallet and asset balance independently of quote availability.
   The required `transactionHash` must match the top-up, follow preparation,
   and reach final execution. The status stays pending until a finalized balance
-  read is newer than the transaction and receipt blocks. The check is read-only.
+  read is newer than the transaction and receipt blocks. A transaction that the
+  RPC node has yet to observe also stays pending. The check is read-only.
 - Authenticated `POST /api/v1/swaps/spendable` validates native asset, wallet
   ownership and network and returns an estimated Max after gas/storage reserves.
   EVM reserves twice the sampled self-transfer gas cost; NEAR reserves storage

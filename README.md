@@ -235,6 +235,10 @@ migration deletes new recovery metadata and must not be part of an app rollback.
   actual amounts and HTTPS transaction references separately from quote amounts.
 - Exact-output quote selection minimizes input; exact-input maximizes output.
   Provider validation errors remain distinguishable from an upstream outage.
+- `POST /api/v1/quotes/preview` and `POST /api/v1/quotes/one-click` can return
+  HTTP 400 with the top-level `code` `ROUTE_UNAVAILABLE` when 1Click reports
+  that it cannot quote the requested pair and funding configuration. Clients
+  can use the code to prompt users to select a different pair or try again later.
 
 Deploy the backend first, then the coordinated wallet MFE and Angular host.
 No migration or live transfer is run by the local implementation/test workflow.

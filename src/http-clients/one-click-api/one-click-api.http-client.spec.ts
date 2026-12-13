@@ -141,6 +141,44 @@ describe('OneClickApiHttpClient', () => {
         expect(JSON.stringify(error)).not.toContain('staging-secret');
     });
 
+    it('adds a stable ROUTE_UNAVAILABLE code when 1Click has no route for the pair', async () => {
+        const httpService = { axiosRef: { post } } as unknown as HttpService;
+        const configService = { get: jest.fn(() => 'staging-secret') } as unknown as ConfigService;
+        const client = new OneClickApiHttpClient(httpService, configService);
+        const providerError = {
+            message: 'Quoting for this pair is not available',
+            correlationId: '3ade8f06-37ae-47be-9fe0-6c0f865fa0fa',
+            timestamp: '2026-12-08T11:11:28.641Z',
+            path: '/v0/quote',
+        };
+        post.mockRejectedValue({
+            isAxiosError: true,
+            response: { status: 400, data: providerError },
+            config: { headers: { Authorization: 'Bearer staging-secret' } },
+        });
+
+        const error = await client
+            .createQuote({
+                dry: true,
+                swapType: 'EXACT_INPUT',
+                slippageTolerance: 100,
+                originAsset: 'nep141:wrap.near',
+                depositType: 'ORIGIN_CHAIN',
+                destinationAsset: 'nep141:bnb.omdep.near',
+                amount: '1000000000000000000000000',
+                recipient: '0x1111111111111111111111111111111111111111',
+                recipientType: 'DESTINATION_CHAIN',
+                refundTo: 'alice.near',
+                refundType: 'ORIGIN_CHAIN',
+                deadline: '2026-12-08T12:00:00.000Z',
+            })
+            .catch((caught) => caught);
+        if (!(error instanceof HttpException)) throw error;
+        expect(error.getStatus()).toBe(400);
+        expect(error.getResponse()).toEqual({ ...providerError, code: 'ROUTE_UNAVAILABLE' });
+        expect(JSON.stringify(error)).not.toContain('staging-secret');
+    });
+
     it('does not expose a 1Click request or credential after an uncertain upstream failure', async () => {
         const httpService = { axiosRef: { post } } as unknown as HttpService;
         const configService = { get: jest.fn(() => 'staging-secret') } as unknown as ConfigService;
